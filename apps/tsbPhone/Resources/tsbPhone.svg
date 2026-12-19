@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1d6fd8"/>
+      <stop offset="1" stop-color="#0fb39a"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#06264f" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <!-- tile -->
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="url(#bg)"/>
+  <!-- desktop monitor -->
+  <rect x="92" y="108" width="328" height="220" rx="22" fill="url(#screen)" stroke="#ffffff" stroke-width="16"/>
+  <path d="M216 328 L204 380 H308 L296 328" fill="none" stroke="#ffffff" stroke-width="16" stroke-linejoin="round"/>
+  <line x1="178" y1="388" x2="334" y2="388" stroke="#ffffff" stroke-width="16" stroke-linecap="round"/>
+  <!-- handset (own drawing on a 24-unit grid, scaled), with a soft shadow copy -->
+  <g transform="translate(150 132) scale(8.4)" opacity="0.25">
+    <path d="M6.2 4.2 C4.4 5.8 4 8.4 5.4 11.4 C7.2 15.2 10.4 18.2 14.2 19.8 C17.2 21 19.8 20.4 21 18.6"
+          fill="none" stroke="#06264f" stroke-width="4.2" stroke-linecap="round"/>
+    <rect x="2.6" y="1.2" width="7.6" height="5.4" rx="2.4" transform="rotate(38 6.4 3.9)" fill="#06264f"/>
+    <rect x="16.8" y="16" width="7.6" height="5.4" rx="2.4" transform="rotate(-52 20.6 18.7)" fill="#06264f"/>
+  </g>
+  <g transform="translate(146 124) scale(8.4)">
+    <path d="M6.2 4.2 C4.4 5.8 4 8.4 5.4 11.4 C7.2 15.2 10.4 18.2 14.2 19.8 C17.2 21 19.8 20.4 21 18.6"
+          fill="none" stroke="#ffffff" stroke-width="4.2" stroke-linecap="round"/>
+    <rect x="2.6" y="1.2" width="7.6" height="5.4" rx="2.4" transform="rotate(38 6.4 3.9)" fill="#ffffff"/>
+    <rect x="16.8" y="16" width="7.6" height="5.4" rx="2.4" transform="rotate(-52 20.6 18.7)" fill="#ffffff"/>
+  </g>
+  <!-- sound waves -->
+  <path d="M300 150 a 50 50 0 0 1 50 50" fill="none" stroke="#ffffff" stroke-width="16" stroke-linecap="round"/>
+  <path d="M302 116 a 84 84 0 0 1 84 84" fill="none" stroke="#ffffff" stroke-width="16" stroke-linecap="round" opacity="0.75"/>
+</svg>

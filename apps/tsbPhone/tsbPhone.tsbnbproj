@@ -1,0 +1,15 @@
+tsbNeoBasic project 2
+Type = Desktop
+DefaultWindow = PhoneWindow
+AppName = tsbPhone
+MajorVersion = 1
+MinorVersion = 0
+BugVersion = 0
+AppIcon = "Resources/AppIcon.png"
+
+Picture IconCall = "Resources/icons/call.png"
+Picture IconAnswer = "Resources/icons/answer.png"
+Picture IconHangup = "Resources/icons/hangup.png"
+Picture IconHold = "Resources/icons/hold.png"
+Picture IconBackspace = "Resources/icons/backspace.png"
+Picture IconBluetooth = "Resources/icons/bluetooth.png"

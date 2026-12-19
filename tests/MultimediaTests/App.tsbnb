@@ -1,0 +1,407 @@
+Class App Inherits ConsoleApplication
+  ' Tests for tsbMultimedia.
+  '   multimediatests          deterministic tests (no sound device needed)
+  '   multimediatests --live   additionally plays, records and bridges on the real devices
+
+  Property Passed As Integer
+  Property Failed As Integer
+  Property PlayerDone As Boolean
+  Property RecorderStopped As Boolean
+
+  Handles Function Run(args() As String) As Integer
+    TestBufferBasics
+    TestChannels
+    TestResample
+    TestWaveRoundTrip
+    TestWaveFormats
+    TestG711
+    TestDtmf
+    TestTones
+    TestFileRoundTrip
+    Dim live As Boolean
+    For Each a As String In args
+      If a = "--live" Then live = True
+    Next
+    If live Then
+      TestDevices
+      TestPlayer
+      TestRecorder
+      TestBridge
+    End If
+    Print ""
+    Print "passed: " + Str(Passed) + "  failed: " + Str(Failed)
+    If Failed > 0 Then Return 1
+    Return 0
+  End Function
+
+  Sub Check(ok As Boolean, name As String, detail As String = "")
+    If ok Then
+      Passed = Passed + 1
+      Print "  ok    " + name
+    Else
+      Failed = Failed + 1
+      Print "  FAIL  " + name + "  " + detail
+    End If
+  End Sub
+
+  Function Near(a As Double, b As Double, tol As Double) As Boolean
+    Return Abs(a - b) <= tol
+  End Function
+
+  Function Goertzel(buf As AudioBuffer, freq As Double) As Double
+    ' Relative power of one frequency in a mono buffer (0 … ~1 for full scale sine).
+    Dim n As Integer = buf.FrameCount
+    Dim w As Double = 2 * 3.14159265358979 * freq / buf.SampleRate
+    Dim coeff As Double = 2 * Cos(w)
+    Dim s1, s2 As Double
+    For i As Integer = 0 To n - 1
+      Dim s0 As Double = buf.SampleAt(i) / 32768.0 + coeff * s1 - s2
+      s2 = s1
+      s1 = s0
+    Next
+    Dim power As Double = s1 * s1 + s2 * s2 - coeff * s1 * s2
+    Return 2 * Sqrt(power) / n
+  End Function
+
+  Function ZeroCrossings(buf As AudioBuffer) As Integer
+    Dim c As Integer
+    For i As Integer = 1 To buf.FrameCount - 1
+      If (buf.SampleAt(i - 1) < 0) <> (buf.SampleAt(i) < 0) Then c = c + 1
+    Next
+    Return c
+  End Function
+
+  Sub TestBufferBasics()
+    Print "AudioBuffer"
+    Dim b As New AudioBuffer(48000, 1, 480)
+    Check(b.FrameCount = 480 And b.Data.Size = 960, "frames and bytes")
+    Check(Near(b.DurationMs, 10, 0.001), "duration")
+    b.SetSampleAt(10, 0, 40000)
+    Check(b.SampleAt(10) = 32767, "SetSampleAt clips high")
+    b.SetSampleAt(11, 0, -40000)
+    Check(b.SampleAt(11) = -32768, "SetSampleAt clips low")
+    Check(AudioBuffer.Clip16(1.5) = 2 And AudioBuffer.Clip16(-1.5) = -2, "Clip16 rounds half away from zero")
+    Dim s As AudioBuffer = b.Slice(10, 2)
+    Check(s.FrameCount = 2 And s.SampleAt(0) = 32767 And s.SampleAt(1) = -32768, "Slice")
+    Check(b.Slice(470, 100).FrameCount = 10, "Slice clamps at the end")
+    Dim a As New AudioBuffer(48000, 1, 100)
+    a.Append(s)
+    Check(a.FrameCount = 102 And a.SampleAt(100) = 32767, "Append")
+    a.AppendSilence(10)
+    Check(a.FrameCount = 582, "AppendSilence")
+    Dim sine As AudioBuffer = ToneGenerator.Sine(1000, 100, 48000, 0.5)
+    Check(Near(sine.Peak, 0.5, 0.01), "Peak of a sine", Str(sine.Peak))
+    Dim rmsMid As Double = sine.Slice(480, 3840).Rms
+    Check(Near(rmsMid, 0.5 / Sqrt(2), 0.01), "Rms of a sine", Str(rmsMid))
+    Dim g As AudioBuffer = sine.Clone
+    g.ApplyGain(0.5)
+    Check(Near(g.Peak, 0.25, 0.01), "ApplyGain")
+    Check(sine.SampleAt(0) = 0 And Abs(sine.SampleAt(sine.FrameCount - 1)) < 50, "tone starts and ends with a fade")
+    Dim m As New AudioBuffer(48000, 1, 10)
+    m.MixIn(sine.Slice(0, 20), 1.0, 5)
+    Check(m.FrameCount = 25, "MixIn grows the buffer")
+    Check(Near(AudioBuffer.ToDecibel(0.5), -6.02, 0.01), "ToDecibel")
+    Dim fb As AudioBuffer = AudioBuffer.FromBytes(New MemoryBlock(7), 8000, 2)
+    Check(fb.FrameCount = 1, "FromBytes drops a partial frame")
+  End Sub
+
+  Sub TestChannels()
+    Print "Channels"
+    Dim mono As AudioBuffer = ToneGenerator.Sine(440, 20, 48000, 0.5)
+    Dim st As AudioBuffer = mono.ToChannels(2)
+    Check(st.Channels = 2 And st.FrameCount = mono.FrameCount, "mono → stereo")
+    Check(st.SampleAt(100, 0) = mono.SampleAt(100) And st.SampleAt(100, 1) = mono.SampleAt(100), "up-mix copies")
+    Dim back As AudioBuffer = st.ToMono
+    Dim same As Boolean = True
+    For i As Integer = 0 To mono.FrameCount - 1
+      If back.SampleAt(i) <> mono.SampleAt(i) Then same = False
+    Next
+    Check(same, "stereo → mono gives the original")
+    Dim lr As New AudioBuffer(8000, 2, 1)
+    lr.SetSampleAt(0, 0, 1000)
+    lr.SetSampleAt(0, 1, -3000)
+    Check(lr.ToMono.SampleAt(0) = -1000, "down-mix averages")
+  End Sub
+
+  Sub TestResample()
+    Print "Resample"
+    Dim src As AudioBuffer = ToneGenerator.Sine(1000, 500, 48000, 0.5)
+    Dim down As AudioBuffer = src.Resample(16000)
+    Check(down.SampleRate = 16000 And down.FrameCount = 8000, "48 kHz → 16 kHz frame count", Str(down.FrameCount))
+    Dim zcSrc As Integer = ZeroCrossings(src)
+    Dim zcDown As Integer = ZeroCrossings(down)
+    Check(Abs(zcSrc - zcDown) <= 2, "frequency kept (zero crossings)", Str(zcSrc) + " / " + Str(zcDown))
+    Check(Near(down.Slice(800, 6400).Peak, 0.5, 0.02), "amplitude kept", Str(down.Peak))
+    Check(Near(Goertzel(down.Slice(800, 6400), 1000), 0.5, 0.03), "1 kHz energy after down-sampling", Str(Goertzel(down.Slice(800, 6400), 1000)))
+    Dim up As AudioBuffer = ToneGenerator.Sine(1000, 500, 8000, 0.5).Resample(48000)
+    Check(up.FrameCount = 24000, "8 kHz → 48 kHz frame count")
+    Check(Near(Goertzel(up.Slice(4800, 14400), 1000), 0.5, 0.03), "1 kHz energy after up-sampling")
+    ' 10 kHz cannot exist at 16 kHz (Nyquist 8 kHz): it must be filtered, not folded to 6 kHz
+    Dim high As AudioBuffer = ToneGenerator.Sine(10000, 300, 48000, 0.5).Resample(16000)
+    Dim alias As Double = Goertzel(high.Slice(800, 3200), 6000)
+    Check(alias < 0.02, "anti-aliasing filter", Str(alias))
+    Dim st As AudioBuffer = ToneGenerator.Sine(500, 100, 44100, 0.5).ToChannels(2).Resample(48000)
+    Check(st.Channels = 2 And st.FrameCount = 4800, "stereo 44.1 kHz → 48 kHz", Str(st.FrameCount))
+    Dim conv As AudioBuffer = st.ConvertTo(16000, 1)
+    Check(conv.Channels = 1 And conv.SampleRate = 16000 And conv.FrameCount = 1600, "ConvertTo")
+  End Sub
+
+  Sub TestWaveRoundTrip()
+    Print "WaveFile (16 bit)"
+    Dim b As AudioBuffer = ToneGenerator.DualTone(440, 660, 50, 22050, 0.4).ToChannels(2)
+    Dim bytes As MemoryBlock = WaveFile.Encode(b)
+    Check(bytes.Size = 44 + b.Data.Size, "file size")
+    Check(bytes.StringValue(0, 4) = "RIFF" And bytes.StringValue(8, 4) = "WAVE", "header")
+    Dim back As AudioBuffer = WaveFile.Decode(bytes)
+    Check(back.SampleRate = 22050 And back.Channels = 2 And back.FrameCount = b.FrameCount, "format read back")
+    Check(back.Data.StringValue(0, back.Data.Size) = b.Data.StringValue(0, b.Data.Size), "samples read back")
+    Dim bad As Boolean
+    Try
+      Call WaveFile.Decode("RIFF0000WAVX")
+    Catch e As UnsupportedFormatException
+      bad = True
+    End Try
+    Check(bad, "rejects a non-WAV file")
+  End Sub
+
+  Function MakeWav(fmtTag As Integer, bits As Integer, channels As Integer, rate As Integer, data As MemoryBlock, extensible As Boolean) As MemoryBlock
+    Dim fmtSize As Integer = 16
+    If extensible Then fmtSize = 40
+    Dim mb As New MemoryBlock(12 + 8 + fmtSize + 8 + data.Size)
+    mb.LittleEndian = True
+    mb.StringValue(0, 4) = "RIFF"
+    mb.UInt32Value(4) = mb.Size - 8
+    mb.StringValue(8, 4) = "WAVE"
+    mb.StringValue(12, 4) = "fmt "
+    mb.UInt32Value(16) = fmtSize
+    If extensible Then
+      mb.UInt16Value(20) = &hFFFE
+    Else
+      mb.UInt16Value(20) = fmtTag
+    End If
+    mb.UInt16Value(22) = channels
+    mb.UInt32Value(24) = rate
+    mb.UInt32Value(28) = rate * channels * bits \ 8
+    mb.UInt16Value(32) = channels * bits \ 8
+    mb.UInt16Value(34) = bits
+    If extensible Then
+      mb.UInt16Value(36) = 22
+      mb.UInt16Value(38) = bits
+      mb.UInt32Value(40) = 4
+      mb.UInt16Value(44) = fmtTag
+    End If
+    Dim p As Integer = 20 + fmtSize
+    mb.StringValue(p, 4) = "data"
+    mb.UInt32Value(p + 4) = data.Size
+    mb.StringValue(p + 8, data.Size) = data.StringValue(0, data.Size)
+    Return mb
+  End Function
+
+  Sub TestWaveFormats()
+    Print "WaveFile (other formats)"
+    Dim d8 As New MemoryBlock(3)
+    d8.UInt8Value(0) = 128
+    d8.UInt8Value(1) = 255
+    d8.UInt8Value(2) = 0
+    Dim b8 As AudioBuffer = WaveFile.Decode(MakeWav(1, 8, 1, 8000, d8, False))
+    Check(b8.FrameCount = 3 And b8.SampleAt(0) = 0 And b8.SampleAt(1) = 32512 And b8.SampleAt(2) = -32768, "8-bit PCM")
+    Dim d24 As New MemoryBlock(6)
+    d24.LittleEndian = True
+    d24.UInt8Value(0) = &h00
+    d24.UInt8Value(1) = &h34
+    d24.UInt8Value(2) = &h12
+    d24.UInt8Value(3) = &hFF
+    d24.UInt8Value(4) = &hFF
+    d24.UInt8Value(5) = &hFF
+    Dim b24 As AudioBuffer = WaveFile.Decode(MakeWav(1, 24, 1, 48000, d24, False))
+    Check(b24.SampleAt(0) = &h1234 And b24.SampleAt(1) = -1, "24-bit PCM")
+    Dim df As New MemoryBlock(8)
+    df.LittleEndian = True
+    df.SingleValue(0) = 0.5
+    df.SingleValue(4) = -1.0
+    Dim bf As AudioBuffer = WaveFile.Decode(MakeWav(3, 32, 1, 44100, df, False))
+    Check(bf.SampleAt(0) = 16384 And bf.SampleAt(1) = -32767, "32-bit float", Str(bf.SampleAt(0)) + " " + Str(bf.SampleAt(1)))
+    Dim bx As AudioBuffer = WaveFile.Decode(MakeWav(3, 32, 1, 44100, df, True))
+    Check(bx.SampleAt(0) = 16384, "WAVE_FORMAT_EXTENSIBLE float")
+    Dim d32 As New MemoryBlock(8)
+    d32.LittleEndian = True
+    d32.Int32Value(0) = &h40000000
+    d32.Int32Value(4) = -2147483647 - 1
+    Dim b32 As AudioBuffer = WaveFile.Decode(MakeWav(1, 32, 1, 16000, d32, True))
+    Check(b32.SampleAt(0) = 16384 And b32.SampleAt(1) = -32768, "WAVE_FORMAT_EXTENSIBLE 32-bit PCM")
+  End Sub
+
+  Sub TestG711()
+    Print "G.711"
+    Check(WaveFile.MuLawToLinear(&hFF) = 0, "µ-law 0xFF → 0")
+    Check(WaveFile.MuLawToLinear(&h00) = -32124, "µ-law 0x00 → -32124", Str(WaveFile.MuLawToLinear(0)))
+    Check(WaveFile.MuLawToLinear(&h80) = 32124, "µ-law 0x80 → 32124")
+    Check(WaveFile.ALawToLinear(&hD5) = 8, "A-law 0xD5 → 8", Str(WaveFile.ALawToLinear(&hD5)))
+    Check(WaveFile.ALawToLinear(&h55) = -8, "A-law 0x55 → -8")
+    Check(WaveFile.ALawToLinear(&hAA) = 32256, "A-law 0xAA → 32256", Str(WaveFile.ALawToLinear(&hAA)))
+  End Sub
+
+  Sub TestDtmf()
+    Print "DTMF"
+    Dim rows() As Double = Array(697.0, 770.0, 852.0, 941.0)
+    Dim cols() As Double = Array(1209.0, 1336.0, 1477.0, 1633.0)
+    Dim keys As String = "123A456B789C*0#D"
+    Dim allOk As Boolean = True
+    Dim detail As String
+    For k As Integer = 0 To 15
+      Dim key As String = keys.Middle(k, 1)
+      Dim t As AudioBuffer = ToneGenerator.Dtmf(key, 100, 8000)
+      Dim bestR, bestC As Integer
+      Dim maxR, maxC As Double
+      For i As Integer = 0 To 3
+        Dim pr As Double = Goertzel(t, rows(i))
+        Dim pc As Double = Goertzel(t, cols(i))
+        If pr > maxR Then
+          maxR = pr
+          bestR = i
+        End If
+        If pc > maxC Then
+          maxC = pc
+          bestC = i
+        End If
+      Next
+      If bestR * 4 + bestC <> k Then
+        allOk = False
+        detail = detail + key + " "
+      End If
+    Next
+    Check(allOk, "all 16 keys detected by Goertzel", detail)
+    Dim lo, hi As Double
+    Check(Not ToneGenerator.DtmfFrequencies("x", lo, hi), "unknown key")
+    Dim seq As AudioBuffer = ToneGenerator.DtmfSequence("+49 5263", 100, 70, 8000)
+    Check(seq.FrameCount = AudioBuffer.FramesForMs(6 * 170, 8000), "sequence skips + and spaces", Str(seq.FrameCount))
+  End Sub
+
+  Sub TestTones()
+    Print "Ring and call tones"
+    Dim styles() As ToneGenerator.RingStyle = Array(ToneGenerator.RingStyle.Chime, ToneGenerator.RingStyle.Classic, ToneGenerator.RingStyle.Digital, ToneGenerator.RingStyle.Melody)
+    Dim names() As String = Array("Chime", "Classic", "Digital", "Melody")
+    For i As Integer = 0 To styles.LastIndex
+      Dim r As AudioBuffer = ToneGenerator.RingTone(styles(i), 48000)
+      Dim pk As Double = r.Peak
+      Check(r.DurationMs > 1500 And r.DurationMs < 6000 And pk > 0.2 And pk < 0.99, "ring tone " + names(i), Format(r.DurationMs, "0") + " ms, peak " + Format(pk, "0.00"))
+    Next
+    Dim rb As AudioBuffer = ToneGenerator.Progress(ToneGenerator.CallTone.RingbackEurope, 8000)
+    Check(Near(rb.DurationMs, 5000, 1), "ringback cycle 5 s")
+    Check(Goertzel(rb.Slice(800, 4000), 425) > 0.25, "ringback is 425 Hz")
+    Dim busy As AudioBuffer = ToneGenerator.Progress(ToneGenerator.CallTone.BusyEurope, 8000)
+    Check(Near(busy.DurationMs, 960, 1), "busy cycle 960 ms")
+  End Sub
+
+  Sub TestFileRoundTrip()
+    Print "WAV file on disk"
+    Dim f As FolderItem = SpecialFolder.Temporary.Child("tsbmultimedia-test.wav")
+    Dim b As AudioBuffer = ToneGenerator.RingTone(ToneGenerator.RingStyle.Chime, 16000)
+    WaveFile.Save(b, f)
+    Check(f.Exists And f.Length = 44 + b.Data.Size, "Save")
+    Dim back As AudioBuffer = WaveFile.Load(f)
+    Check(back.FrameCount = b.FrameCount And back.SampleRate = 16000, "Load")
+    f.Delete
+  End Sub
+
+  ' ── live tests (sound server needed) ──
+
+  Sub Wait(ms As Integer)
+    Dim t0 As Double = System.Microseconds
+    While System.Microseconds - t0 < ms * 1000.0
+      App.DoEvents(5)
+    Wend
+  End Sub
+
+  Sub TestDevices()
+    Print "Devices (live)"
+    Check(AudioDevices.IsAvailable, "pactl and sound server", AudioDevices.LastError)
+    Dim outs() As AudioDeviceInfo = AudioDevices.Outputs
+    Dim ins() As AudioDeviceInfo = AudioDevices.Inputs
+    Check(outs.Count > 0, "outputs found: " + Str(outs.Count))
+    Check(ins.Count > 0, "inputs found: " + Str(ins.Count))
+    Dim defOut As String = AudioDevices.DefaultOutputName
+    Dim found As Boolean
+    For Each d As AudioDeviceInfo In outs
+      Print "        out: " + d.ToString
+      If d.IsDefault Then found = True
+    Next
+    For Each d As AudioDeviceInfo In ins
+      Print "        in:  " + d.ToString
+    Next
+    Check(found, "default output marked (" + defOut + ")")
+    Check(AudioSystem.Start, "AudioSystem.Start", AudioSystem.LastError)
+  End Sub
+
+  Sub OnPlayerFinished(sender As AudioPlayer)
+    PlayerDone = True
+  End Sub
+
+  Sub TestPlayer()
+    Print "AudioPlayer (live, you hear a short chime)"
+    Dim p As New AudioPlayer
+    AddHandler p.Finished, AddressOf OnPlayerFinished
+    PlayerDone = False
+    Dim tone As AudioBuffer = ToneGenerator.RingTone(ToneGenerator.RingStyle.Chime, 48000).Slice(0, 48000)
+    tone.ApplyGain(0.25)
+    Dim t0 As Double = System.Microseconds
+    Check(p.Play(tone), "Play", p.LastError)
+    While Not PlayerDone And System.Microseconds - t0 < 4000000
+      App.DoEvents(5)
+    Wend
+    Dim ms As Double = (System.Microseconds - t0) / 1000
+    Check(PlayerDone, "Finished raised")
+    Check(ms > 900 And ms < 2000, "played about 1 s", Format(ms, "0") + " ms")
+    Check(Not p.IsPlaying, "not playing afterwards")
+    ' looping and Stop
+    p.Looping = True
+    Call p.Play(ToneGenerator.Silence(100, 48000))
+    Wait(500)
+    Check(p.IsPlaying, "looping keeps playing")
+    p.Stop
+    Check(Not p.IsPlaying, "Stop")
+    RemoveHandler p.Finished, AddressOf OnPlayerFinished
+  End Sub
+
+  Sub OnRecorderStopped(sender As AudioRecorder)
+    RecorderStopped = True
+  End Sub
+
+  Sub TestRecorder()
+    Print "AudioRecorder (live, default input)"
+    Dim r As New AudioRecorder
+    r.SampleRate = 16000
+    r.MaxDurationMs = 1000
+    AddHandler r.Stopped, AddressOf OnRecorderStopped
+    RecorderStopped = False
+    Check(r.Start, "Start", r.LastError)
+    Dim t0 As Double = System.Microseconds
+    While Not RecorderStopped And System.Microseconds - t0 < 4000000
+      App.DoEvents(5)
+    Wend
+    Check(RecorderStopped, "stops at MaxDurationMs")
+    Check(r.Recording <> Nil And r.Recording.FrameCount = 16000, "1 s recorded", Str(r.Recording.FrameCount))
+    Print "        peak level: " + Format(AudioBuffer.ToDecibel(r.Recording.Peak), "0.0") + " dBFS"
+    RemoveHandler r.Stopped, AddressOf OnRecorderStopped
+  End Sub
+
+  Sub TestBridge()
+    Print "AudioBridge (live, default input → default output, muted)"
+    Dim br As New AudioBridge
+    br.Mute = True
+    Check(br.Start, "Start", br.LastError)
+    Wait(1500)
+    Check(br.IsRunning, "running")
+    Print "        input level: " + Format(br.Level, "0.000") + ", dropped frames: " + Str(br.DroppedFrames)
+    Check(br.DroppedFrames < 1600, "bridge keeps real time (< 100 ms dropped in 1.5 s)", Str(br.DroppedFrames))
+    br.Stop
+    Check(Not br.IsRunning, "Stop")
+    Dim outOnly As New AudioOutput(16000, 1)
+    outOnly.Device = "does.not.exist"
+    Check(Not outOnly.Open, "unknown device is refused")
+    Print "        " + outOnly.LastError
+    Dim inOnly As New AudioInput(16000, 1)
+    inOnly.Device = "does.not.exist"
+    Check(Not inOnly.Open, "unknown input device is refused")
+  End Sub
+End Class

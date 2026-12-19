@@ -1,0 +1,899 @@
+Window PhoneWindow
+  Layout As Window
+    Size = 520, 830
+    Title = "tsbPhone"
+    Visible = True
+    Resizeable = False
+    Control PhoneLabel As Label
+      Frame = 16, 12, 488, 22
+      Bold = True
+      TextSize = 15
+      Text = "Kein Telefon verbunden"
+    End Control
+    Control PhonePopup As PopupMenu
+      Frame = 16, 42, 300, 26
+    End Control
+    Control ConnectButton As IconButton
+      Frame = 324, 42, 90, 26
+      Caption = "Verbinden"
+    End Control
+    Control SearchButton As PushButton
+      Frame = 420, 42, 84, 26
+      Caption = "Suchen"
+    End Control
+    Control StatusLabel As Label
+      Frame = 16, 76, 488, 42
+      Multiline = True
+      Bold = True
+      TextSize = 13
+      Text = "Bereit"
+    End Control
+    Control NumberField As TextField
+      Frame = 16, 124, 404, 32
+      TextSize = 18
+    End Control
+    Control BackButton As IconButton
+      Frame = 428, 124, 76, 32
+      Caption = ""
+    End Control
+    Control Key(0) As PushButton
+      Frame = 16, 164, 156, 44
+      Caption = "1"
+      TextSize = 18
+    End Control
+    Control Key(1) As PushButton
+      Frame = 182, 164, 156, 44
+      Caption = "2"
+      TextSize = 18
+    End Control
+    Control Key(2) As PushButton
+      Frame = 348, 164, 156, 44
+      Caption = "3"
+      TextSize = 18
+    End Control
+    Control Key(3) As PushButton
+      Frame = 16, 214, 156, 44
+      Caption = "4"
+      TextSize = 18
+    End Control
+    Control Key(4) As PushButton
+      Frame = 182, 214, 156, 44
+      Caption = "5"
+      TextSize = 18
+    End Control
+    Control Key(5) As PushButton
+      Frame = 348, 214, 156, 44
+      Caption = "6"
+      TextSize = 18
+    End Control
+    Control Key(6) As PushButton
+      Frame = 16, 264, 156, 44
+      Caption = "7"
+      TextSize = 18
+    End Control
+    Control Key(7) As PushButton
+      Frame = 182, 264, 156, 44
+      Caption = "8"
+      TextSize = 18
+    End Control
+    Control Key(8) As PushButton
+      Frame = 348, 264, 156, 44
+      Caption = "9"
+      TextSize = 18
+    End Control
+    Control Key(9) As PushButton
+      Frame = 16, 314, 156, 44
+      Caption = "*"
+      TextSize = 18
+    End Control
+    Control Key(10) As PushButton
+      Frame = 182, 314, 156, 44
+      Caption = "0"
+      TextSize = 18
+    End Control
+    Control Key(11) As PushButton
+      Frame = 348, 314, 156, 44
+      Caption = "#"
+      TextSize = 18
+    End Control
+    Control CallButton As IconButton
+      Frame = 16, 368, 156, 40
+      Caption = "Anrufen"
+      Bold = True
+      Style = 1
+    End Control
+    Control AnswerButton As IconButton
+      Frame = 182, 368, 156, 40
+      Caption = "Annehmen"
+      Bold = True
+      Style = 1
+    End Control
+    Control HangupButton As IconButton
+      Frame = 348, 368, 156, 40
+      Caption = "Auflegen"
+      Bold = True
+      Style = 2
+    End Control
+    Control MuteCheck As CheckBox
+      Frame = 16, 418, 160, 22
+      Caption = "Mikrofon stumm"
+    End Control
+    Control HoldButton As IconButton
+      Frame = 182, 414, 156, 28
+      Caption = "Halten / Wechseln"
+    End Control
+    Control EchoCheck As CheckBox
+      Frame = 348, 418, 160, 22
+      Caption = "Echo-Unterdrückung"
+    End Control
+    Control AudioBox As GroupBox
+      Frame = 16, 450, 488, 162
+      Caption = "Ton"
+      Control SpeakerLabel As Label
+        Frame = 28, 476, 90, 20
+        Text = "Lautsprecher"
+      End Control
+      Control SpeakerPopup As PopupMenu
+        Frame = 120, 472, 220, 26
+      End Control
+      Control SpeakerSlider As Slider
+        Frame = 352, 476, 140, 20
+        Minimum = 0
+        Maximum = 300
+        Value = 100
+      End Control
+      Control MicLabel As Label
+        Frame = 28, 508, 90, 20
+        Text = "Mikrofon"
+      End Control
+      Control MicPopup As PopupMenu
+        Frame = 120, 504, 220, 26
+      End Control
+      Control MicSlider As Slider
+        Frame = 352, 508, 140, 20
+        Minimum = 0
+        Maximum = 300
+        Value = 100
+      End Control
+      Control PartnerLabel As Label
+        Frame = 28, 538, 90, 20
+        Text = "Partner"
+      End Control
+      Control PhoneMeter As ProgressBar
+        Frame = 120, 541, 372, 14
+        Maximum = 100
+      End Control
+      Control MeLabel As Label
+        Frame = 28, 560, 90, 20
+        Text = "Ich"
+      End Control
+      Control MicMeter As ProgressBar
+        Frame = 120, 563, 372, 14
+        Maximum = 100
+      End Control
+      Control AudioInfo As Label
+        Frame = 28, 586, 464, 18
+        TextSize = 11
+        Text = ""
+      End Control
+    End Control
+    Control HistoryLabel As Label
+      Frame = 16, 620, 200, 20
+      Bold = True
+      Text = "Anrufliste"
+    End Control
+    Control HistoryList As ListBox
+      Frame = 16, 642, 488, 100
+      ColumnCount = 4
+      ColumnWidths = "22%, 18%, 45%, 15%"
+      HasHeading = True
+    End Control
+    Control LogArea As TextArea
+      Frame = 16, 750, 488, 68
+      ReadOnly = True
+      Multiline = True
+      TextSize = 10
+    End Control
+    Control UiTimer As Timer
+      Period = 150
+      Mode = 2
+    End Control
+  End Layout
+  Property Svc As TelephonyService
+  Property Audio As CallAudio
+  Property Ringer As AudioPlayer
+  Property Beeper As AudioPlayer
+  Property Notifier As DesktopNotifier
+  Property Phones() As BluetoothPhoneInfo
+  Property History As JSONItem
+  Private Property mNotifyId As Integer
+  Private Property mNotifiedCall As String
+  Private Property mFilling As Boolean
+  Private Property mConnecting As DBusPendingCall
+
+  ' ── start and end ──
+
+  Handles Sub Open()
+    CallButton.Icon = IconCall
+    AnswerButton.Icon = IconAnswer
+    HangupButton.Icon = IconHangup
+    HoldButton.Icon = IconHold
+    BackButton.Icon = IconBackspace
+    ConnectButton.Icon = IconBluetooth
+    HistoryList.Heading(0) = "Zeit"
+    HistoryList.Heading(1) = "Art"
+    HistoryList.Heading(2) = "Teilnehmer"
+    HistoryList.Heading(3) = "Dauer"
+    LoadSettings
+    FillDevices
+    LoadHistory
+    Ringer = New AudioPlayer
+    Ringer.Looping = True
+    Ringer.StreamName = "Klingelton"
+    Ringer.MediaRole = "event"
+    Beeper = New AudioPlayer
+    Beeper.StreamName = "Tastenton"
+    Notifier = New DesktopNotifier
+    Notifier.AppName = "tsbPhone"
+    AddHandler Notifier.ActionInvoked, AddressOf OnNotifyAction
+    Svc = New TelephonyService
+    AddHandler Svc.Log, AddressOf OnLog
+    AddHandler Svc.ServiceAvailabilityChanged, AddressOf OnAvailability
+    AddHandler Svc.GatewayAdded, AddressOf OnGateway
+    AddHandler Svc.GatewayChanged, AddressOf OnGateway
+    AddHandler Svc.GatewayRemoved, AddressOf OnGatewayRemoved
+    AddHandler Svc.CallAdded, AddressOf OnCallAdded
+    AddHandler Svc.CallChanged, AddressOf OnCallChanged
+    AddHandler Svc.CallRemoved, AddressOf OnCallRemoved
+    AddHandler Svc.CommandFailed, AddressOf OnCommandFailed
+    If Not Svc.Open Then AddLog("Fehler: " + Svc.LastError)
+    If Not Svc.IsAvailable Then AddLog(Svc.LastError)
+    RefreshPhones
+    For Each g As PhoneGateway In Svc.Gateways
+      UpdateAudio(g)
+    Next
+    UpdateUI
+  End Sub
+
+  Handles Sub Close()
+    SaveSettings
+    If Audio <> Nil Then Audio.Stop
+    If Ringer <> Nil Then Ringer.Stop
+    If Svc <> Nil Then Svc.Close
+  End Sub
+
+  ' ── buttons ──
+
+  Handles Sub Key.Action(index As Integer)
+    Dim ch As String = Key(index).Caption
+    NumberField.Text = NumberField.Text + ch
+    Dim g As PhoneGateway = CurrentGateway
+    If g <> Nil And ActiveCall <> Nil Then
+      Call g.SendTones(ch)
+    Else
+      Call Beeper.Play(ToneGenerator.Dtmf(ch, 90, 48000, 0.15))
+    End If
+  End Sub
+
+  Handles Function NumberField.KeyDown(key As String) As Boolean
+    If key = Chr(13) Or key = Chr(3) Then
+      CallButton.Push
+      Return True
+    End If
+    Return False
+  End Function
+
+  Handles Sub BackButton.Action()
+    Dim t As String = NumberField.Text
+    If t.Length > 0 Then NumberField.Text = t.Left(t.Length - 1)
+  End Sub
+
+  Handles Sub CallButton.Action()
+    Dim g As PhoneGateway = CurrentGateway
+    If g = Nil Then
+      SetStatus("Kein Telefon verbunden.")
+      Return
+    End If
+    Dim n As String = PhoneGateway.CleanNumber(NumberField.Text)
+    If n = "" Then
+      SetStatus("Bitte eine Nummer eingeben.")
+      Return
+    End If
+    SetStatus("Wähle " + n + " …")
+    Call g.Dial(n)
+  End Sub
+
+  Handles Sub AnswerButton.Action()
+    AnswerRinging
+  End Sub
+
+  Handles Sub HangupButton.Action()
+    HangupCurrent
+  End Sub
+
+  Handles Sub HoldButton.Action()
+    Dim g As PhoneGateway = CurrentGateway
+    If g <> Nil Then Call g.HoldAndAnswer
+  End Sub
+
+  Handles Sub MuteCheck.Action()
+    If Audio <> Nil Then Audio.MicrophoneMuted = MuteCheck.Value
+  End Sub
+
+  Handles Sub EchoCheck.Action()
+    If mFilling Then Return
+    RestartAudio
+  End Sub
+
+  Handles Sub SpeakerSlider.ValueChanged()
+    If Audio <> Nil Then Audio.SpeakerGain = SpeakerSlider.Value / 100
+  End Sub
+
+  Handles Sub MicSlider.ValueChanged()
+    If Audio <> Nil Then Audio.MicrophoneGain = MicSlider.Value / 100
+  End Sub
+
+  Handles Sub SpeakerPopup.Change()
+    If mFilling Then Return
+    RestartAudio
+  End Sub
+
+  Handles Sub MicPopup.Change()
+    If mFilling Then Return
+    RestartAudio
+  End Sub
+
+  Handles Sub SearchButton.Action()
+    FillDevices
+    RefreshPhones
+    If Svc <> Nil Then Svc.Refresh
+    UpdateUI
+  End Sub
+
+  Handles Sub ConnectButton.Action()
+    Dim p As BluetoothPhoneInfo = SelectedPhone
+    If p = Nil Then
+      SetStatus("Kein gekoppeltes Telefon gefunden. Bitte zuerst in den Bluetooth-Einstellungen koppeln.")
+      Return
+    End If
+    If p.Connected And CurrentGateway <> Nil Then
+      mConnecting = BluetoothPhones.Disconnect(p)
+      SetStatus("Trenne " + p.Name + " …")
+    Else
+      Call BluetoothPhones.SetTrusted(p, True)
+      mConnecting = BluetoothPhones.Connect(p)
+      SetStatus("Verbinde mit " + p.Name + " …")
+    End If
+    If mConnecting <> Nil Then AddHandler mConnecting.Completed, AddressOf OnConnectDone
+  End Sub
+
+  Handles Sub HistoryList.DoubleClick()
+    Dim r As Integer = HistoryList.ListIndex
+    If r < 0 Then Return
+    Dim n As String = HistoryList.RowTag(r).StringValue
+    If n <> "" Then NumberField.Text = n
+  End Sub
+
+  Handles Sub UiTimer.Action()
+    If Audio <> Nil And Audio.IsRunning Then
+      PhoneMeter.Value = Min(100, Round(Audio.PhoneLevel * 100))
+      MicMeter.Value = Min(100, Round(Audio.MicrophoneLevel * 100))
+    Else
+      PhoneMeter.Value = 0
+      MicMeter.Value = 0
+    End If
+    Dim c As PhoneCall = ActiveCall
+    If c <> Nil Then StatusLabel.Text = StatusText
+  End Sub
+
+  ' ── telephony events ──
+
+  Sub OnLog(sender As TelephonyService, message As String)
+    AddLog(message)
+  End Sub
+
+  Sub OnAvailability(sender As TelephonyService, available As Boolean)
+    If Not available Then
+      StopAudio
+      AddLog("PipeWire-Telefoniedienst nicht verfügbar.")
+    End If
+    UpdateUI
+  End Sub
+
+  Sub OnGateway(sender As TelephonyService, g As PhoneGateway)
+    UpdateAudio(g)
+    RefreshPhones
+    UpdateUI
+  End Sub
+
+  Sub OnGatewayRemoved(sender As TelephonyService, g As PhoneGateway)
+    StopAudio
+    StopRinging
+    RefreshPhones
+    UpdateUI
+  End Sub
+
+  Sub OnCallAdded(sender As TelephonyService, c As PhoneCall)
+    If c.IsRinging Then
+      If ActiveCall <> Nil Then
+        Call Beeper.Play(ToneGenerator.Progress(ToneGenerator.CallTone.CallWaiting))
+      Else
+        StartRinging
+      End If
+      NotifyIncoming(c)
+      Self.Show
+    End If
+    UpdateUI
+  End Sub
+
+  Sub OnCallChanged(sender As TelephonyService, c As PhoneCall)
+    If Not c.IsRinging Then
+      If RingingCall = Nil Then StopRinging
+      If c.Path = mNotifiedCall Then CloseNotification
+    End If
+    UpdateUI
+  End Sub
+
+  Sub OnCallRemoved(sender As TelephonyService, c As PhoneCall)
+    If RingingCall = Nil Then StopRinging
+    If c.Path = mNotifiedCall Then CloseNotification
+    AddHistory(c)
+    If c.IsIncomingCall And c.ConnectedAt = Nil Then
+      Call Notifier.Show("Verpasster Anruf", c.DisplayName, "call-missed", Nil, 1, -1, 0, "call")
+    End If
+    UpdateUI
+  End Sub
+
+  Sub OnCommandFailed(sender As TelephonyService, what As String, message As String)
+    SetStatus("Fehler bei " + what + ": " + message)
+  End Sub
+
+  Sub OnConnectDone(sender As DBusPendingCall, reply As DBusMessage)
+    RemoveHandler sender.Completed, AddressOf OnConnectDone
+    mConnecting = Nil
+    If sender.Succeeded Then
+      AddLog("Bluetooth: " + sender.Description + " erledigt")
+    Else
+      SetStatus("Bluetooth: " + sender.ErrorText)
+    End If
+    RefreshPhones
+    If Svc <> Nil Then Svc.Refresh
+    UpdateUI
+  End Sub
+
+  Sub OnNotifyAction(sender As DesktopNotifier, id As Integer, actionKey As String)
+    Select Case actionKey
+    Case "answer"
+      AnswerRinging
+    Case "reject"
+      Dim c As PhoneCall = RingingCall
+      If c <> Nil Then Call c.Hangup
+    Case "default"
+      Self.Show
+    End Select
+  End Sub
+
+  Sub OnAudioError(sender As CallAudio, message As String)
+    AddLog("Ton: " + message)
+    SetStatus("Tonproblem: " + message)
+  End Sub
+
+  Sub OnAudioStarted(sender As CallAudio)
+    AudioInfo.Text = "Ton aktiv: " + sender.PhoneDevices
+    AddLog("Ton läuft über " + sender.PhoneDevices)
+  End Sub
+
+  Sub OnAudioStopped(sender As CallAudio)
+    AudioInfo.Text = ""
+  End Sub
+
+  ' ── call handling ──
+
+  Function CurrentGateway() As PhoneGateway
+    If Svc = Nil Then Return Nil
+    Return Svc.FirstGateway
+  End Function
+
+  Function RingingCall() As PhoneCall
+    If Svc = Nil Then Return Nil
+    For Each c As PhoneCall In Svc.Calls
+      If c.IsRinging Then Return c
+    Next
+    Return Nil
+  End Function
+
+  Function ActiveCall() As PhoneCall
+    ' The call that is going on (active, being dialled or held), else Nil.
+    If Svc = Nil Then Return Nil
+    For Each c As PhoneCall In Svc.Calls
+      If c.IsActive Then Return c
+    Next
+    For Each c As PhoneCall In Svc.Calls
+      If c.IsOutgoingInProgress Or c.IsHeld Then Return c
+    Next
+    Return Nil
+  End Function
+
+  Sub AnswerRinging()
+    Dim c As PhoneCall = RingingCall
+    If c = Nil Then Return
+    StopRinging
+    CloseNotification
+    Dim g As PhoneGateway = CurrentGateway
+    If ActiveCall <> Nil And g <> Nil Then
+      Call g.HoldAndAnswer
+    Else
+      Call c.Answer
+    End If
+  End Sub
+
+  Sub HangupCurrent()
+    Dim a As PhoneCall = ActiveCall
+    If a <> Nil Then
+      Call a.Hangup
+      Return
+    End If
+    Dim r As PhoneCall = RingingCall
+    If r <> Nil Then
+      StopRinging
+      Call r.Hangup
+      Return
+    End If
+    Dim g As PhoneGateway = CurrentGateway
+    If g <> Nil Then Call g.HangupAll
+  End Sub
+
+  Sub StartRinging()
+    If Ringer.IsPlaying Then Return
+    Call Ringer.Play(ToneGenerator.RingTone(ToneGenerator.RingStyle.Chime))
+  End Sub
+
+  Sub StopRinging()
+    If Ringer <> Nil Then Ringer.Stop
+  End Sub
+
+  Sub NotifyIncoming(c As PhoneCall)
+    Dim acts() As String = Array("answer", "Annehmen", "reject", "Ablehnen", "default", "Öffnen")
+    mNotifyId = Notifier.Show("Eingehender Anruf", c.DisplayName, "call-start", acts, 2, 0, mNotifyId, "call.incoming", True)
+    mNotifiedCall = c.Path
+  End Sub
+
+  Sub CloseNotification()
+    If mNotifyId > 0 Then Notifier.CloseNotification(mNotifyId)
+    mNotifyId = 0
+    mNotifiedCall = ""
+  End Sub
+
+  ' ── audio ──
+
+  Sub UpdateAudio(g As PhoneGateway)
+    If g = Nil Then Return
+    If g.AudioActive Then
+      If Audio = Nil Then
+        Audio = New CallAudio
+        AddHandler Audio.Error, AddressOf OnAudioError
+        AddHandler Audio.Started, AddressOf OnAudioStarted
+        AddHandler Audio.Stopped, AddressOf OnAudioStopped
+      End If
+      If Not Audio.IsRunning And Not Audio.IsWaiting Then
+        ConfigureAudio(g.Address)
+        If g.Codec = 1 Then
+          Audio.SampleRate = 8000
+        Else
+          Audio.SampleRate = 16000
+        End If
+        AudioInfo.Text = "Warte auf Bluetooth-Ton (" + g.CodecName + ") …"
+        Call Audio.Start
+      End If
+    Else
+      StopAudio
+    End If
+  End Sub
+
+  Sub ConfigureAudio(address As String)
+    Audio.Address = address
+    Audio.SpeakerDevice = SpeakerPopup.RowTag(Max(0, SpeakerPopup.ListIndex)).StringValue
+    Audio.MicrophoneDevice = MicPopup.RowTag(Max(0, MicPopup.ListIndex)).StringValue
+    Audio.UseEchoCancel = EchoCheck.Value
+    Audio.SpeakerGain = SpeakerSlider.Value / 100
+    Audio.MicrophoneGain = MicSlider.Value / 100
+    Audio.MicrophoneMuted = MuteCheck.Value
+  End Sub
+
+  Sub StopAudio()
+    If Audio <> Nil Then Audio.Stop
+    AudioInfo.Text = ""
+  End Sub
+
+  Sub RestartAudio()
+    SaveSettings
+    If Audio = Nil Then Return
+    If Not (Audio.IsRunning Or Audio.IsWaiting) Then Return
+    Audio.Stop
+    Dim g As PhoneGateway = CurrentGateway
+    If g <> Nil Then UpdateAudio(g)
+  End Sub
+
+  Sub FillDevices()
+    mFilling = True
+    Dim wantOut As String = SettingString("speaker")
+    Dim wantIn As String = SettingString("microphone")
+    SpeakerPopup.DeleteAllRows
+    SpeakerPopup.AddRow("Standard-Ausgabe")
+    SpeakerPopup.RowTag(0) = ""
+    SpeakerPopup.ListIndex = 0
+    For Each d As AudioDeviceInfo In AudioDevices.Outputs
+      If d.IsBluetooth And d.BluetoothProfile = "audio-gateway" Then Continue
+      SpeakerPopup.AddRow(ShortName(d.Description))
+      SpeakerPopup.RowTag(SpeakerPopup.LastIndex) = d.Name
+      If d.Name = wantOut Then SpeakerPopup.ListIndex = SpeakerPopup.LastIndex
+    Next
+    MicPopup.DeleteAllRows
+    MicPopup.AddRow("Standard-Mikrofon")
+    MicPopup.RowTag(0) = ""
+    MicPopup.ListIndex = 0
+    For Each d As AudioDeviceInfo In AudioDevices.Inputs
+      If d.IsBluetooth And d.BluetoothProfile = "audio-gateway" Then Continue
+      MicPopup.AddRow(ShortName(d.Description))
+      MicPopup.RowTag(MicPopup.LastIndex) = d.Name
+      If d.Name = wantIn Then MicPopup.ListIndex = MicPopup.LastIndex
+    Next
+    mFilling = False
+  End Sub
+
+  ' ── phones ──
+
+  Sub RefreshPhones()
+    Dim keep As String = SettingString("phone")
+    Dim sel As BluetoothPhoneInfo = SelectedPhone
+    If sel <> Nil Then keep = sel.Address
+    Phones = BluetoothPhones.List(True)
+    mFilling = True
+    PhonePopup.DeleteAllRows
+    For Each p As BluetoothPhoneInfo In Phones
+      Dim label As String = p.Name
+      If p.Connected Then label = label + " – verbunden"
+      PhonePopup.AddRow(ShortName(label, 30))
+      If p.Address = keep Then PhonePopup.ListIndex = PhonePopup.LastIndex
+    Next
+    If PhonePopup.ListIndex < 0 And PhonePopup.ListCount > 0 Then PhonePopup.ListIndex = 0
+    If PhonePopup.ListCount = 0 Then
+      PhonePopup.AddRow("(kein gekoppeltes Telefon)")
+      PhonePopup.ListIndex = 0
+    End If
+    mFilling = False
+  End Sub
+
+  Function SelectedPhone() As BluetoothPhoneInfo
+    Dim i As Integer = PhonePopup.ListIndex
+    If i < 0 Or i > Phones.LastIndex Then Return Nil
+    Return Phones(i)
+  End Function
+
+  ' ── display ──
+
+  Function StatusText() As String
+    If Svc = Nil Or Not Svc.IsAvailable Then Return "PipeWire-Telefoniedienst nicht gefunden (PipeWire ≥ 1.4 mit WirePlumber nötig)."
+    Dim g As PhoneGateway = CurrentGateway
+    If g = Nil Then Return "Kein Telefon verbunden. Telefon koppeln, auswählen und „Verbinden“."
+    Dim r As PhoneCall = RingingCall
+    Dim a As PhoneCall = ActiveCall
+    If r <> Nil And a = Nil Then Return "Eingehender Anruf: " + r.DisplayName
+    If a <> Nil Then
+      Dim s As String
+      Select Case a.State
+      Case "dialing"
+        s = "Wähle " + a.DisplayName + " …"
+      Case "alerting"
+        s = "Es klingelt bei " + a.DisplayName + " …"
+      Case "active"
+        s = "Gespräch mit " + a.DisplayName + "   " + FormatDuration(a.DurationSeconds)
+      Case Else
+        s = "Gehalten: " + a.DisplayName
+      End Select
+      If r <> Nil Then s = s + EndOfLine + "Anklopfen: " + r.DisplayName
+      Return s
+    End If
+    Return "Bereit"
+  End Function
+
+  Sub UpdateUI()
+    Dim g As PhoneGateway = CurrentGateway
+    If g = Nil Then
+      PhoneLabel.Text = "Kein Telefon verbunden"
+    Else
+      Dim t As String = "Telefon: " + g.DisplayName
+      If g.AudioActive Then t = t + "  •  Ton " + g.CodecName
+      PhoneLabel.Text = t
+    End If
+    Dim p As BluetoothPhoneInfo = SelectedPhone
+    If p <> Nil And p.Connected And g <> Nil Then
+      ConnectButton.Caption = "Trennen"
+    Else
+      ConnectButton.Caption = "Verbinden"
+    End If
+    ConnectButton.Active = (p <> Nil) And mConnecting = Nil
+    Dim r As PhoneCall = RingingCall
+    Dim a As PhoneCall = ActiveCall
+    CallButton.Active = g <> Nil And a = Nil And r = Nil
+    AnswerButton.Active = r <> Nil
+    HangupButton.Active = a <> Nil Or r <> Nil
+    If a = Nil And r <> Nil Then
+      HangupButton.Caption = "Ablehnen"
+    Else
+      HangupButton.Caption = "Auflegen"
+    End If
+    HoldButton.Active = a <> Nil And (a.IsActive Or a.IsHeld)
+    StatusLabel.Text = StatusText
+  End Sub
+
+  Sub SetStatus(s As String)
+    StatusLabel.Text = s
+    AddLog(s)
+  End Sub
+
+  Sub AddLog(s As String)
+    Dim d As DateTime = DateTime.Now
+    Dim line As String = Format(d.Hour, "00") + ":" + Format(d.Minute, "00") + ":" + Format(d.Second, "00") + "  " + s
+    Dim t As String = LogArea.Text
+    If t.Length > 20000 Then t = t.Right(10000)
+    If t <> "" Then t = t + EndOfLine
+    LogArea.Text = t + line
+    LogArea.ScrollPosition = 1000000
+    Try
+      Dim f As FolderItem = DataFolder.Child("tsbPhone.log")
+      Dim out As TextOutputStream = f.AppendToTextFile
+      If out = Nil Then out = f.CreateTextFile
+      If out <> Nil Then
+        out.WriteLine(d.SQLDate + " " + line)
+        out.Close
+      End If
+    Catch e As RuntimeException
+    End Try
+  End Sub
+
+  Shared Function ShortName(s As String, maxLen As Integer = 26) As String
+    If s.Length <= maxLen Then Return s
+    Return s.Left(maxLen - 1) + "…"
+  End Function
+
+  Shared Function FormatDuration(seconds As Integer) As String
+    Dim s As Integer = Max(0, seconds)
+    If s >= 3600 Then Return Str(s \ 3600) + ":" + Format((s Mod 3600) \ 60, "00") + ":" + Format(s Mod 60, "00")
+    Return Format(s \ 60, "00") + ":" + Format(s Mod 60, "00")
+  End Function
+
+  ' ── history ──
+
+  Sub AddHistory(c As PhoneCall)
+    Dim kind As String
+    If c.IsIncomingCall Then
+      If c.ConnectedAt = Nil Then
+        kind = "verpasst"
+      Else
+        kind = "eingehend"
+      End If
+    Else
+      kind = "ausgehend"
+    End If
+    Dim e As New JSONItem
+    e.Value("time") = c.CreatedAt.SecondsFrom1970
+    e.Value("kind") = kind
+    e.Value("number") = c.Number
+    e.Value("name") = c.Name
+    e.Value("seconds") = c.DurationSeconds
+    History.AddAt(0, e)
+    While History.Count > 200
+      History.RemoveAt(History.Count - 1)
+    Wend
+    SaveHistory
+    ShowHistory
+  End Sub
+
+  Sub ShowHistory()
+    HistoryList.DeleteAllRows
+    For i As Integer = 0 To History.Count - 1
+      Dim e As JSONItem = History.Child(i)
+      Dim d As New DateTime(e.Lookup("time", 0).DoubleValue)
+      Dim when As String = Format(d.Day, "00") + "." + Format(d.Month, "00") + ". " + Format(d.Hour, "00") + ":" + Format(d.Minute, "00")
+      Dim who As String = e.Lookup("name", "").StringValue
+      Dim num As String = e.Lookup("number", "").StringValue
+      If who = "" Then
+        who = num
+      ElseIf num <> "" Then
+        who = who + " (" + num + ")"
+      End If
+      If who = "" Then who = "Unbekannt"
+      Dim secs As Integer = e.Lookup("seconds", 0).IntegerValue
+      Dim dur As String = ""
+      If secs > 0 Then dur = FormatDuration(secs)
+      HistoryList.AddRow(when, e.Lookup("kind", "").StringValue, who, dur)
+      HistoryList.RowTag(HistoryList.LastIndex) = num
+    Next
+  End Sub
+
+  Function DataFolder() As FolderItem
+    Dim f As FolderItem = SpecialFolder.ApplicationData.Child("tsbPhone")
+    If Not f.Exists Then f.CreateAsFolder
+    Return f
+  End Function
+
+  Sub LoadHistory()
+    History = New JSONItem("[]")
+    Try
+      Dim f As FolderItem = DataFolder.Child("history.json")
+      If f.Exists Then
+        Dim t As TextInputStream = f.OpenAsTextFile
+        If t <> Nil Then
+          Dim j As New JSONItem(t.ReadAll)
+          t.Close
+          If j.IsArray Then History = j
+        End If
+      End If
+    Catch e As RuntimeException
+      AddLog("Anrufliste nicht lesbar: " + e.Message)
+    End Try
+    ShowHistory
+  End Sub
+
+  Sub SaveHistory()
+    Try
+      Dim t As TextOutputStream = DataFolder.Child("history.json").CreateTextFile
+      If t <> Nil Then
+        t.Write(History.ToString)
+        t.Close
+      End If
+    Catch e As RuntimeException
+      AddLog("Anrufliste nicht speicherbar: " + e.Message)
+    End Try
+  End Sub
+
+  ' ── settings ──
+
+  Property Settings As JSONItem
+
+  Function SettingString(key As String) As String
+    If Settings = Nil Then Return ""
+    Return Settings.Lookup(key, "").StringValue
+  End Function
+
+  Sub LoadSettings()
+    Settings = New JSONItem
+    Try
+      Dim f As FolderItem = DataFolder.Child("settings.json")
+      If f.Exists Then
+        Dim t As TextInputStream = f.OpenAsTextFile
+        If t <> Nil Then
+          Settings = New JSONItem(t.ReadAll)
+          t.Close
+        End If
+      End If
+    Catch e As RuntimeException
+      Settings = New JSONItem
+    End Try
+    mFilling = True
+    EchoCheck.Value = Settings.Lookup("echo", False).BooleanValue
+    SpeakerSlider.Value = Settings.Lookup("speakerGain", 100).IntegerValue
+    MicSlider.Value = Settings.Lookup("micGain", 100).IntegerValue
+    mFilling = False
+  End Sub
+
+  Sub SaveSettings()
+    If Settings = Nil Then Return
+    Settings.Value("speaker") = SpeakerPopup.RowTag(Max(0, SpeakerPopup.ListIndex)).StringValue
+    Settings.Value("microphone") = MicPopup.RowTag(Max(0, MicPopup.ListIndex)).StringValue
+    Settings.Value("echo") = EchoCheck.Value
+    Settings.Value("speakerGain") = SpeakerSlider.Value
+    Settings.Value("micGain") = MicSlider.Value
+    Dim p As BluetoothPhoneInfo = SelectedPhone
+    If p <> Nil Then Settings.Value("phone") = p.Address
+    Try
+      Dim t As TextOutputStream = DataFolder.Child("settings.json").CreateTextFile
+      If t <> Nil Then
+        t.Write(Settings.ToString)
+        t.Close
+      End If
+    Catch e As RuntimeException
+    End Try
+  End Sub
+End Window

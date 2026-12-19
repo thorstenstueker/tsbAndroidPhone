@@ -1,0 +1,107 @@
+Module BluetoothPhones
+  ' Phones known to BlueZ (system bus): list, connect and disconnect the hands-free
+  ' profile. Pairing itself is done once in the desktop's Bluetooth settings.
+
+  Protected Const kHfpAudioGatewayUUID As String = "0000111f-0000-1000-8000-00805f9b34fb"
+  Protected Property LastError As String
+  Private Property mBus As DBusConnection
+
+  Protected Function Bus() As DBusConnection
+    ' The shared connection to the system bus (opened on first use).
+    If mBus = Nil Or Not mBus.IsConnected Then
+      mBus = New DBusConnection
+      If Not mBus.Open(True) Then
+        LastError = mBus.LastError
+        mBus = Nil
+        Return Nil
+      End If
+    End If
+    Return mBus
+  End Function
+
+  Protected Function List(onlyPaired As Boolean = True) As BluetoothPhoneInfo()
+    ' Devices that offer the HFP audio gateway (phones), connected ones first.
+    Dim result() As BluetoothPhoneInfo
+    Dim b As DBusConnection = Bus
+    If b = Nil Then Return result
+    Dim objs As DBusValue = b.GetManagedObjects("org.bluez", "/")
+    If objs = Nil Then
+      LastError = "BlueZ is not available: " + b.LastError
+      Return result
+    End If
+    For Each entry As DBusValue In objs.Children
+      If entry.Children.Count < 2 Then Continue
+      Dim dev As DBusValue = entry.Children(1).Lookup("org.bluez.Device1")
+      If dev = Nil Then Continue
+      Dim isPhone As Boolean
+      Dim uuids As DBusValue = dev.Lookup("UUIDs")
+      If uuids <> Nil Then
+        For Each u As DBusValue In uuids.Children
+          If u.AsString.Lowercase = kHfpAudioGatewayUUID Then isPhone = True
+        Next
+      End If
+      If dev.LookupString("Icon") = "phone" Then isPhone = True
+      If Not isPhone Then Continue
+      Dim p As New BluetoothPhoneInfo
+      p.Path = entry.Children(0).AsString
+      p.Address = dev.LookupString("Address")
+      p.Name = dev.LookupString("Alias", dev.LookupString("Name", p.Address))
+      p.Icon = dev.LookupString("Icon")
+      If dev.Lookup("Paired") <> Nil Then p.Paired = dev.Lookup("Paired").AsBoolean
+      If dev.Lookup("Trusted") <> Nil Then p.Trusted = dev.Lookup("Trusted").AsBoolean
+      If dev.Lookup("Connected") <> Nil Then p.Connected = dev.Lookup("Connected").AsBoolean
+      If onlyPaired And Not p.Paired Then Continue
+      If p.Connected Then
+        result.AddAt(0, p)
+      Else
+        result.Add(p)
+      End If
+    Next
+    Return result
+  End Function
+
+  Protected Function NameForAddress(address As String) As String
+    For Each p As BluetoothPhoneInfo In List(False)
+      If p.Address.Uppercase = address.Uppercase Then Return p.Name
+    Next
+    Return ""
+  End Function
+
+  Protected Function Connect(phone As BluetoothPhoneInfo) As DBusPendingCall
+    ' Connects the hands-free profile (takes a few seconds; result in Completed).
+    Dim b As DBusConnection = Bus
+    If b = Nil Or phone = Nil Then Return Nil
+    Dim m As DBusMessage = DBusMessage.NewMethodCall("org.bluez", phone.Path, "org.bluez.Device1", "ConnectProfile")
+    m.AppendString(kHfpAudioGatewayUUID)
+    Dim p As DBusPendingCall = b.Send(m, 30000)
+    If p <> Nil Then p.Description = "Verbinden mit " + phone.Name
+    Return p
+  End Function
+
+  Protected Function ConnectAll(phone As BluetoothPhoneInfo) As DBusPendingCall
+    ' Connects all profiles the device supports (like the desktop's "Connect").
+    Dim b As DBusConnection = Bus
+    If b = Nil Or phone = Nil Then Return Nil
+    Return b.Send(DBusMessage.NewMethodCall("org.bluez", phone.Path, "org.bluez.Device1", "Connect"), 30000)
+  End Function
+
+  Protected Function Disconnect(phone As BluetoothPhoneInfo) As DBusPendingCall
+    Dim b As DBusConnection = Bus
+    If b = Nil Or phone = Nil Then Return Nil
+    Dim m As DBusMessage = DBusMessage.NewMethodCall("org.bluez", phone.Path, "org.bluez.Device1", "DisconnectProfile")
+    m.AppendString(kHfpAudioGatewayUUID)
+    Return b.Send(m, 15000)
+  End Function
+
+  Protected Function SetTrusted(phone As BluetoothPhoneInfo, trusted As Boolean) As Boolean
+    ' Trusted devices may connect without asking (needed for automatic reconnects).
+    Dim b As DBusConnection = Bus
+    If b = Nil Or phone = Nil Then Return False
+    Dim m As DBusMessage = DBusMessage.NewMethodCall("org.bluez", phone.Path, "org.freedesktop.DBus.Properties", "Set")
+    m.AppendString("org.bluez.Device1")
+    m.AppendString("Trusted")
+    m.AppendVariantBoolean(trusted)
+    Dim r As DBusMessage = b.Call(m, 3000)
+    Return r <> Nil And Not r.IsError
+  End Function
+End Module

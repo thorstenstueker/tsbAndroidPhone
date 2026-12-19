@@ -1,0 +1,95 @@
+Class App Inherits ConsoleApplication
+  Property Passed As Integer
+  Property Failed As Integer
+  Property Signals As Integer
+  Property AsyncReply As DBusMessage
+  Property AsyncDone As Boolean
+
+  Handles Function Run(args() As String) As Integer
+    Dim c As New DBusConnection
+    Check(c.Open, "open session bus", c.LastError)
+    Check(c.UniqueName.BeginsWith(":"), "unique name " + c.UniqueName)
+    ' synchronous call with a string argument and a string result
+    Dim m As DBusMessage = DBusMessage.NewMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner")
+    m.AppendString("org.freedesktop.DBus")
+    Dim r As DBusMessage = c.Call(m)
+    Check(r <> Nil And Not r.IsError And r.Arg(0).AsString = "org.freedesktop.DBus", "GetNameOwner", c.LastError)
+    ' array of strings
+    Dim names As DBusMessage = c.Call(DBusMessage.NewMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames"))
+    Check(names <> Nil And names.Arg(0).Kind = "a" And names.Arg(0).Count > 1, "ListNames: " + Str(names.Arg(0).Count) + " names")
+    Check(c.NameHasOwner("org.pipewire.Telephony"), "org.pipewire.Telephony is running")
+    Check(Not c.NameHasOwner("org.example.DoesNotExist"), "unknown name has no owner")
+    ' error reply
+    Dim bad As DBusMessage = c.Call(DBusMessage.NewMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NoSuchMethod"))
+    Check(bad <> Nil And bad.IsError, "error reply: " + bad.ErrorText)
+    ' dictionary a{oa{sa{sv}}} from the telephony service
+    Dim objs As DBusValue = c.GetManagedObjects("org.pipewire.Telephony", "/org/pipewire/Telephony")
+    Check(objs <> Nil And objs.Kind = "a", "GetManagedObjects of telephony", c.LastError)
+    If objs <> Nil Then Print "        " + objs.ToString
+    ' properties: variant unwrap
+    Dim feat As DBusValue = c.GetProperty("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Features")
+    Check(feat <> Nil And feat.Kind = "a", "Properties.Get (variant): " + If(feat = Nil, "-", feat.ToString), c.LastError)
+    ' asynchronous call
+    Dim p As DBusPendingCall = c.Send(DBusMessage.NewMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetId"))
+    AddHandler p.Completed, AddressOf OnCompleted
+    Wait(1000)
+    Check(AsyncDone And AsyncReply <> Nil And AsyncReply.Arg(0).AsString.Length = 32, "async GetId")
+    ' signals: NameOwnerChanged when a second connection comes and goes
+    AddHandler c.SignalReceived, AddressOf OnSignal
+    Check(c.AddMatch("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'"), "AddMatch", c.LastError)
+    Dim c2 As New DBusConnection
+    Call c2.Open
+    Wait(200)
+    c2.Close
+    Wait(300)
+    Check(Signals >= 2, "signals received: " + Str(Signals))
+    ' variant arguments: Set a property that does not exist -> error, but message was built
+    Dim s As DBusMessage = DBusMessage.NewMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.Properties", "Set")
+    s.AppendString("org.freedesktop.DBus")
+    s.AppendString("Nothing")
+    s.AppendVariantByte(7)
+    Dim sr As DBusMessage = c.Call(s)
+    Check(sr <> Nil And sr.IsError, "variant argument sent, error came back: " + sr.ErrorName)
+    c.Close
+    Check(Not c.IsConnected, "closed")
+    If args.IndexOf("--notify") >= 0 Then
+      Dim n As New DesktopNotifier
+      n.AppName = "tsbDBus test"
+      Dim acts() As String = Array("ok", "OK")
+      Dim id As Integer = n.Show("tsbDBus", "Test <notification> & buttons", "dialog-information", acts, 1, 4000)
+      Check(id > 0, "desktop notification id " + Str(id), n.LastError)
+      Wait(500)
+      n.CloseNotification(id)
+      Wait(300)
+    End If
+    Print ""
+    Print "passed: " + Str(Passed) + "  failed: " + Str(Failed)
+    Return If(Failed > 0, 1, 0)
+  End Function
+
+  Sub OnCompleted(sender As DBusPendingCall, reply As DBusMessage)
+    AsyncDone = True
+    AsyncReply = reply
+  End Sub
+
+  Sub OnSignal(sender As DBusConnection, signal As DBusMessage)
+    If signal.Member = "NameOwnerChanged" Then Signals = Signals + 1
+  End Sub
+
+  Sub Wait(ms As Integer)
+    Dim t0 As Double = System.Microseconds
+    While System.Microseconds - t0 < ms * 1000.0
+      App.DoEvents(5)
+    Wend
+  End Sub
+
+  Sub Check(ok As Boolean, name As String, detail As String = "")
+    If ok Then
+      Passed = Passed + 1
+      Print "  ok    " + name
+    Else
+      Failed = Failed + 1
+      Print "  FAIL  " + name + "  " + detail
+    End If
+  End Sub
+End Class

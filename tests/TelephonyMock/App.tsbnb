@@ -1,0 +1,140 @@
+Class App Inherits ConsoleApplication
+  ' Tests tsbTelephony against mock_telephony.py (see run-tests.sh).
+  Property Passed As Integer
+  Property Failed As Integer
+  Property Svc As TelephonyService
+  Property Events() As String
+  Property Failures() As String
+
+  Handles Function Run(args() As String) As Integer
+    Svc = New TelephonyService
+    AddHandler Svc.GatewayAdded, AddressOf OnGatewayAdded
+    AddHandler Svc.CallAdded, AddressOf OnCallAdded
+    AddHandler Svc.CallChanged, AddressOf OnCallChanged
+    AddHandler Svc.CallRemoved, AddressOf OnCallRemoved
+    AddHandler Svc.GatewayChanged, AddressOf OnGatewayChanged
+    AddHandler Svc.CommandFailed, AddressOf OnFailed
+    AddHandler Svc.Log, AddressOf OnLog
+    Check(Svc.Open, "Open", Svc.LastError)
+    Check(Svc.IsAvailable, "service available")
+    Dim g As PhoneGateway = Svc.FirstGateway
+    Check(g <> Nil, "phone present")
+    If g = Nil Then Return Finish
+    Check(g.Address = "11:22:33:44:55:66", "gateway address", g.Address)
+    Check(g.SpeakerVolume = 10 And g.MicrophoneVolume = 12, "volumes")
+    Check(g.Codec = 2 And g.CodecName = "mSBC (16 kHz)" And g.TransportState = "idle", "transport properties")
+    ' incoming call
+    Check(WaitFor("added incoming", 4000), "incoming call event")
+    Dim all() As PhoneCall = Svc.Calls
+    Dim c As PhoneCall = all(0)
+    Check(c.IsRinging And c.IsIncomingCall, "call is ringing and incoming")
+    Check(c.Number = "+491701234567" And c.Name = "Anna", "number and name", c.DisplayName)
+    Check(c.DisplayName = "Anna (+491701234567)", "display name")
+    Check(c.GatewayPath = g.Path, "call belongs to gateway", c.GatewayPath)
+    Check(g.Calls.Count = 1, "gateway lists its call")
+    Check(c.Answer, "Answer sent")
+    Check(WaitFor("changed active", 2000), "call became active")
+    Check(c.ConnectedAt <> Nil, "ConnectedAt set")
+    Check(WaitFor("audio active", 2000), "audio transport active")
+    Wait(1100)
+    Check(c.DurationSeconds >= 1, "duration counts", Str(c.DurationSeconds))
+    ' answering again is refused by the phone → CommandFailed
+    Call c.Answer
+    Check(WaitFor("failed", 2000), "error reply reported")
+    Check(c.Hangup, "Hangup sent")
+    Check(WaitFor("removed", 2000), "call removed")
+    Check(Svc.Calls.Count = 0 And c.State = "disconnected" And c.EndedAt <> Nil, "call ended")
+    Check(WaitFor("audio idle", 2000), "audio transport idle")
+    ' outgoing
+    Check(g.Dial("+49 (5263) 938-11 50"), "Dial sent")
+    Check(WaitFor("added dialing", 2000), "outgoing call dialing")
+    Dim all2() As PhoneCall = Svc.Calls
+    Dim o As PhoneCall = all2(0)
+    Check(o.Number = "+495263938115" + "0", "number cleaned", o.Number)
+    Check(Not o.IsIncomingCall, "outgoing call is not incoming")
+    Check(WaitFor("changed alerting", 2000), "alerting")
+    Check(WaitFor("changed active", 2000), "answered by the other side")
+    Check(g.SendTones("12#"), "SendTones")
+    Check(g.SetSpeakerVolume(7), "SetSpeakerVolume")
+    Wait(300)
+    Check(g.SpeakerVolume = 7, "volume change came back", Str(g.SpeakerVolume))
+    Check(g.HangupAll, "HangupAll")
+    Check(WaitFor("removed", 2000), "outgoing call removed")
+    ' invalid numbers are not sent
+    Check(Not g.Dial("abc; rm -rf"), "invalid number refused")
+    Check(PhoneGateway.CleanNumber("*100#") = "*100#", "service codes allowed")
+    Return Finish
+  End Function
+
+  Function Finish() As Integer
+    Svc.Close
+    Print ""
+    Print "passed: " + Str(Passed) + "  failed: " + Str(Failed)
+    Return If(Failed > 0, 1, 0)
+  End Function
+
+  Function WaitFor(prefix As String, ms As Integer) As Boolean
+    ' Waits for an event text starting with prefix and consumes it (and all before it).
+    Dim t0 As Double = System.Microseconds
+    Do
+      For i As Integer = 0 To Events.LastIndex
+        If Events(i).BeginsWith(prefix) Then
+          For k As Integer = 0 To i
+            Events.RemoveAt(0)
+          Next
+          Return True
+        End If
+      Next
+      If System.Microseconds - t0 > ms * 1000.0 Then
+        Print "        events: " + Join(Events, " | ")
+        Return False
+      End If
+      App.DoEvents(10)
+    Loop
+  End Function
+
+  Sub Wait(ms As Integer)
+    Dim t0 As Double = System.Microseconds
+    While System.Microseconds - t0 < ms * 1000.0
+      App.DoEvents(10)
+    Wend
+  End Sub
+
+  Sub OnLog(sender As TelephonyService, message As String)
+    If System.EnvironmentVariable("TLOG") <> "" Then Print "        log: " + message
+  End Sub
+
+  Sub OnGatewayAdded(sender As TelephonyService, g As PhoneGateway)
+    Events.Add("gateway")
+  End Sub
+
+  Sub OnGatewayChanged(sender As TelephonyService, g As PhoneGateway)
+    Events.Add("audio " + g.TransportState)
+  End Sub
+
+  Sub OnCallAdded(sender As TelephonyService, c As PhoneCall)
+    Events.Add("added " + c.State)
+  End Sub
+
+  Sub OnCallChanged(sender As TelephonyService, c As PhoneCall)
+    Events.Add("changed " + c.State)
+  End Sub
+
+  Sub OnCallRemoved(sender As TelephonyService, c As PhoneCall)
+    Events.Add("removed")
+  End Sub
+
+  Sub OnFailed(sender As TelephonyService, what As String, message As String)
+    Events.Add("failed " + message)
+  End Sub
+
+  Sub Check(ok As Boolean, name As String, detail As String = "")
+    If ok Then
+      Passed = Passed + 1
+      Print "  ok    " + name
+    Else
+      Failed = Failed + 1
+      Print "  FAIL  " + name + "  " + detail
+    End If
+  End Sub
+End Class

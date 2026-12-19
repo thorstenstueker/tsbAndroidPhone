@@ -1,0 +1,41 @@
+Class AudioDeviceInfo
+  ' Description of one sound device (sink = output, source = input), see AudioDevices.
+
+  ' Internal name; pass it to AudioOutput.Device / AudioInput.Device.
+  Property Name As String
+  ' Human readable name ("Built-in Audio Analog Stereo", "Pixel 8", …).
+  Property Description As String
+  Property Index As Integer
+  Property IsInput As Boolean
+  ' A monitor source records what an output plays.
+  Property IsMonitor As Boolean
+  Property IsDefault As Boolean
+  ' RUNNING, IDLE or SUSPENDED.
+  Property State As String
+  Property SampleRate As Integer
+  Property Channels As Integer
+  Property Muted As Boolean
+  ' Volume of the device in percent (of the first channel).
+  Property VolumePercent As Integer
+  ' Bus: "bluetooth", "usb", "pci", "network", "" …
+  Property Bus As String
+  ' Bluetooth only: address of the remote device (AA:BB:CC:DD:EE:FF) and the active profile
+  ' ("a2dp-sink", "headset-head-unit", "audio-gateway", …).
+  Property BluetoothAddress As String
+  Property BluetoothProfile As String
+  ' Bluetooth only: codec ("sbc", "msbc", "cvsd", "lc3", …).
+  Property BluetoothCodec As String
+
+  Computed IsBluetooth As Boolean
+    Get
+      Return Bus = "bluetooth" Or Name.BeginsWith("bluez_")
+    End Get
+  End Computed
+
+  Function ToString() As String
+    Dim s As String = Description + " [" + Name + "]"
+    If IsDefault Then s = s + " (default)"
+    If IsBluetooth Then s = s + " BT " + BluetoothAddress + " " + BluetoothProfile
+    Return s
+  End Function
+End Class

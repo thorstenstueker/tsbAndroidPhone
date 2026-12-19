@@ -1,0 +1,11 @@
+Class App Inherits Application
+  Handles Sub Open()
+    AudioSystem.ApplicationName = "tsbPhone"
+    AudioSystem.ApplicationIcon = "phone"
+  End Sub
+
+  Handles Function UnhandledException(error As RuntimeException) As Boolean
+    MsgBox("Unerwarteter Fehler: " + error.Message, 16, "tsbPhone")
+    Return True
+  End Function
+End Class

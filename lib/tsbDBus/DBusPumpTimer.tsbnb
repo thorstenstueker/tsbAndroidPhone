@@ -1,0 +1,14 @@
+Class DBusPumpTimer Inherits Timer
+  ' Reads and dispatches the messages of one DBusConnection (held weakly, no cycle).
+  Property Target As WeakRef
+
+  Handles Sub Action()
+    If Target = Nil Then Return
+    Dim o As Object = Target.Value
+    If o = Nil Then
+      Mode = Timer.ModeOff
+      Return
+    End If
+    DBusConnection(o).Pump
+  End Sub
+End Class

@@ -1,0 +1,196 @@
+Class CallAudio
+  ' The sound of a call: phone (Bluetooth) → speaker/headset and microphone → phone.
+  ' Start it when the phone's audio connection is active (PhoneGateway.AudioActive); the
+  ' Bluetooth devices appear a moment later, so Start keeps looking for up to 8 seconds.
+  ' Needs tsbMultimedia.
+
+  Event Started()
+  Event Stopped()
+  Event Error(message As String)
+
+  ' Bluetooth address of the phone.
+  Property Address As String
+  ' Local devices ("" = system default).
+  Property MicrophoneDevice As String
+  Property SpeakerDevice As String
+  ' Use the echo canceller of the sound server (for loudspeakers instead of a headset).
+  Property UseEchoCancel As Boolean
+  Property SampleRate As Integer = 16000
+  Property LastError As String
+
+  Private Property mFromPhone As AudioBridge
+  Private Property mToPhone As AudioBridge
+  Private Property mMicMuted As Boolean
+  Private Property mSpeakerGain As Double = 1.0
+  Private Property mMicGain As Double = 1.0
+  Private Property mWaiting As Boolean
+  Private Property mDeadline As Double
+  Private Property mPhoneDevices As String
+
+  Sub Destructor()
+    Stop
+  End Sub
+
+  Computed IsRunning As Boolean
+    Get
+      Return mFromPhone <> Nil And mToPhone <> Nil
+    End Get
+  End Computed
+
+  Computed IsWaiting As Boolean
+    Get
+      Return mWaiting
+    End Get
+  End Computed
+
+  Computed MicrophoneMuted As Boolean
+    Get
+      Return mMicMuted
+    End Get
+    Set
+      mMicMuted = value
+      If mToPhone <> Nil Then mToPhone.Mute = value
+    End Set
+  End Computed
+
+  ' Volume of the other party on the local speaker (1.0 = unchanged, up to 4.0).
+  Computed SpeakerGain As Double
+    Get
+      Return mSpeakerGain
+    End Get
+    Set
+      mSpeakerGain = Max(0.0, Min(4.0, value))
+      If mFromPhone <> Nil Then mFromPhone.Gain = mSpeakerGain
+    End Set
+  End Computed
+
+  ' Volume of the local microphone towards the phone.
+  Computed MicrophoneGain As Double
+    Get
+      Return mMicGain
+    End Get
+    Set
+      mMicGain = Max(0.0, Min(4.0, value))
+      If mToPhone <> Nil Then mToPhone.Gain = mMicGain
+    End Set
+  End Computed
+
+  ' Peak level of the local microphone (0 … 1).
+  Computed MicrophoneLevel As Double
+    Get
+      If mToPhone = Nil Then Return 0
+      Return mToPhone.Level
+    End Get
+  End Computed
+
+  ' Peak level of the other party (0 … 1).
+  Computed PhoneLevel As Double
+    Get
+      If mFromPhone = Nil Then Return 0
+      Return mFromPhone.Level
+    End Get
+  End Computed
+
+  ' Names of the Bluetooth devices in use (for display and logs).
+  Computed PhoneDevices As String
+    Get
+      Return mPhoneDevices
+    End Get
+  End Computed
+
+  Function Start() As Boolean
+    ' Starts the audio, or begins waiting for the Bluetooth devices. False only on errors
+    ' that waiting cannot solve.
+    If IsRunning Then Return True
+    If Address = "" Then
+      LastError = "no phone address"
+      Return False
+    End If
+    LastError = ""
+    mWaiting = True
+    mDeadline = System.Microseconds + 8000000
+    TryStart
+    Return LastError = ""
+  End Function
+
+  Sub Stop()
+    Timer.CancelCallLater(AddressOf TryStart)
+    Dim wasRunning As Boolean = IsRunning
+    mWaiting = False
+    If mFromPhone <> Nil Then
+      RemoveHandler mFromPhone.Error, AddressOf OnBridgeError
+      mFromPhone.Stop
+      mFromPhone = Nil
+    End If
+    If mToPhone <> Nil Then
+      RemoveHandler mToPhone.Error, AddressOf OnBridgeError
+      mToPhone.Stop
+      mToPhone = Nil
+    End If
+    If EchoCanceller.IsEnabled Then EchoCanceller.Disable
+    mPhoneDevices = ""
+    If wasRunning Then RaiseEvent Stopped
+  End Sub
+
+  Private Sub TryStart()
+    If Not mWaiting Then Return
+    Dim btIn As AudioDeviceInfo = AudioDevices.BluetoothInput(Address)
+    Dim btOut As AudioDeviceInfo = AudioDevices.BluetoothOutput(Address)
+    If btIn = Nil Or btOut = Nil Then
+      If System.Microseconds > mDeadline Then
+        mWaiting = False
+        LastError = "Die Bluetooth-Audiogeräte des Telefons sind nicht erschienen (Profil 'audio-gateway' aktiv?)."
+        RaiseEvent Error(LastError)
+      Else
+        Timer.CallLater(300, AddressOf TryStart)
+      End If
+      Return
+    End If
+    mWaiting = False
+    Dim mic As String = MicrophoneDevice
+    Dim spk As String = SpeakerDevice
+    If UseEchoCancel Then
+      If EchoCanceller.Enable(MicrophoneDevice, SpeakerDevice) Then
+        mic = EchoCanceller.SourceName
+        spk = EchoCanceller.SinkName
+      Else
+        LastError = "Echo-Unterdrückung nicht verfügbar: " + EchoCanceller.LastError
+      End If
+    End If
+    mFromPhone = New AudioBridge
+    mFromPhone.InputDevice = btIn.Name
+    mFromPhone.OutputDevice = spk
+    mFromPhone.SampleRate = SampleRate
+    mFromPhone.StreamName = "Telefon: Gesprächspartner"
+    mFromPhone.Gain = mSpeakerGain
+    mToPhone = New AudioBridge
+    mToPhone.InputDevice = mic
+    mToPhone.OutputDevice = btOut.Name
+    mToPhone.SampleRate = SampleRate
+    mToPhone.StreamName = "Telefon: Mikrofon"
+    mToPhone.Gain = mMicGain
+    mToPhone.Mute = mMicMuted
+    AddHandler mFromPhone.Error, AddressOf OnBridgeError
+    AddHandler mToPhone.Error, AddressOf OnBridgeError
+    If Not mFromPhone.Start Then
+      LastError = "Ton vom Telefon: " + mFromPhone.LastError
+      Stop
+      RaiseEvent Error(LastError)
+      Return
+    End If
+    If Not mToPhone.Start Then
+      LastError = "Ton zum Telefon: " + mToPhone.LastError
+      Stop
+      RaiseEvent Error(LastError)
+      Return
+    End If
+    mPhoneDevices = btIn.Name + " / " + btOut.Name
+    RaiseEvent Started
+  End Sub
+
+  Private Sub OnBridgeError(sender As AudioBridge, message As String)
+    LastError = message
+    Stop
+    RaiseEvent Error(message)
+  End Sub
+End Class

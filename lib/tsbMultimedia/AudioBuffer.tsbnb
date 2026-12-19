@@ -1,0 +1,275 @@
+Class AudioBuffer
+  ' A piece of audio in memory: signed 16-bit samples (little endian), channels interleaved
+  ' (frame = one sample per channel). This is the format all of tsbMultimedia works with;
+  ' the sound server converts to and from the format of each device.
+
+  Property SampleRate As Integer = 48000
+  Private Property mChannels As Integer = 1
+  Private Property mData As MemoryBlock
+
+  Sub Constructor(sampleRate As Integer = 48000, channels As Integer = 1, frames As Integer = 0)
+    If sampleRate < 1000 Or sampleRate > 384000 Then Raise New InvalidArgumentException("AudioBuffer: sample rate out of range")
+    If channels < 1 Or channels > 8 Then Raise New InvalidArgumentException("AudioBuffer: 1 to 8 channels")
+    Self.SampleRate = sampleRate
+    mChannels = channels
+    mData = New MemoryBlock(Max(0, frames) * channels * 2)
+    mData.LittleEndian = True
+  End Sub
+
+  Shared Function FromBytes(data As MemoryBlock, sampleRate As Integer, channels As Integer) As AudioBuffer
+    ' Wraps a copy of raw 16-bit little-endian interleaved samples.
+    Dim b As New AudioBuffer(sampleRate, channels, 0)
+    If data <> Nil And data.Size > 0 Then
+      Dim usable As Integer = data.Size - (data.Size Mod (channels * 2))
+      b.mData = data.MidB(0, usable)
+      b.mData.LittleEndian = True
+    End If
+    Return b
+  End Function
+
+  Computed Channels As Integer
+    Get
+      Return mChannels
+    End Get
+  End Computed
+
+  ' The samples (not a copy). Size is always FrameCount * Channels * 2.
+  Computed Data As MemoryBlock
+    Get
+      Return mData
+    End Get
+  End Computed
+
+  Computed FrameCount As Integer
+    Get
+      Return mData.Size \ (mChannels * 2)
+    End Get
+    Set
+      mData.Size = Max(0, value) * mChannels * 2
+    End Set
+  End Computed
+
+  Computed DurationMs As Double
+    Get
+      Return FrameCount * 1000.0 / SampleRate
+    End Get
+  End Computed
+
+  Computed BytesPerFrame As Integer
+    Get
+      Return mChannels * 2
+    End Get
+  End Computed
+
+  Function SampleAt(frame As Integer, channel As Integer = 0) As Integer
+    Return mData.Int16Value((frame * mChannels + channel) * 2)
+  End Function
+
+  Sub SetSampleAt(frame As Integer, channel As Integer, value As Integer)
+    mData.Int16Value((frame * mChannels + channel) * 2) = Clip16(value)
+  End Sub
+
+  Shared Function Clip16(v As Double) As Integer
+    If v > 32767 Then Return 32767
+    If v < -32768 Then Return -32768
+    If v >= 0 Then Return Floor(v + 0.5)
+    Return Ceiling(v - 0.5)
+  End Function
+
+  Shared Function FramesForMs(ms As Double, sampleRate As Integer) As Integer
+    Return Round(ms * sampleRate / 1000.0)
+  End Function
+
+  Function Clone() As AudioBuffer
+    Return FromBytes(mData, SampleRate, mChannels)
+  End Function
+
+  Function Slice(startFrame As Integer, frames As Integer = -1) As AudioBuffer
+    ' Copy of a range of frames (frames = -1: up to the end).
+    Dim total As Integer = FrameCount
+    Dim s As Integer = Max(0, Min(startFrame, total))
+    Dim n As Integer = frames
+    If n < 0 Or s + n > total Then n = total - s
+    Dim b As New AudioBuffer(SampleRate, mChannels, 0)
+    If n > 0 Then
+      b.mData = mData.MidB(s * BytesPerFrame, n * BytesPerFrame)
+      b.mData.LittleEndian = True
+    End If
+    Return b
+  End Function
+
+  Sub Append(other As AudioBuffer)
+    ' Appends audio; other formats are converted first.
+    If other = Nil Or other.FrameCount = 0 Then Return
+    Dim src As AudioBuffer = other
+    If other.SampleRate <> SampleRate Or other.Channels <> mChannels Then src = other.ConvertTo(SampleRate, mChannels)
+    Dim oldSize As Integer = mData.Size
+    mData.Size = oldSize + src.mData.Size
+    mData.StringValue(oldSize, src.mData.Size) = src.mData.StringValue(0, src.mData.Size)
+  End Sub
+
+  Sub AppendSilence(ms As Double)
+    FrameCount = FrameCount + FramesForMs(ms, SampleRate)
+  End Sub
+
+  Sub Clear()
+    mData.Size = 0
+  End Sub
+
+  Sub ApplyGain(gain As Double)
+    If gain = 1.0 Then Return
+    Dim n As Integer = mData.Size \ 2
+    For i As Integer = 0 To n - 1
+      mData.Int16Value(i * 2) = Clip16(mData.Int16Value(i * 2) * gain)
+    Next
+  End Sub
+
+  Sub FadeIn(ms As Double)
+    Dim frames As Integer = Min(FrameCount, FramesForMs(ms, SampleRate))
+    For f As Integer = 0 To frames - 1
+      Dim g As Double = f / frames
+      For c As Integer = 0 To mChannels - 1
+        Dim o As Integer = (f * mChannels + c) * 2
+        mData.Int16Value(o) = Clip16(mData.Int16Value(o) * g)
+      Next
+    Next
+  End Sub
+
+  Sub FadeOut(ms As Double)
+    Dim total As Integer = FrameCount
+    Dim frames As Integer = Min(total, FramesForMs(ms, SampleRate))
+    For k As Integer = 0 To frames - 1
+      Dim f As Integer = total - frames + k
+      Dim g As Double = (frames - 1 - k) / frames
+      For c As Integer = 0 To mChannels - 1
+        Dim o As Integer = (f * mChannels + c) * 2
+        mData.Int16Value(o) = Clip16(mData.Int16Value(o) * g)
+      Next
+    Next
+  End Sub
+
+  Sub MixIn(other As AudioBuffer, gain As Double = 1.0, atFrame As Integer = 0)
+    ' Adds other (converted if needed) into this buffer from atFrame on; grows if needed.
+    If other = Nil Or other.FrameCount = 0 Then Return
+    Dim src As AudioBuffer = other
+    If other.SampleRate <> SampleRate Or other.Channels <> mChannels Then src = other.ConvertTo(SampleRate, mChannels)
+    Dim startF As Integer = Max(0, atFrame)
+    If startF + src.FrameCount > FrameCount Then FrameCount = startF + src.FrameCount
+    Dim n As Integer = src.FrameCount * mChannels
+    Dim base As Integer = startF * mChannels * 2
+    For i As Integer = 0 To n - 1
+      Dim o As Integer = base + i * 2
+      mData.Int16Value(o) = Clip16(mData.Int16Value(o) + src.mData.Int16Value(i * 2) * gain)
+    Next
+  End Sub
+
+  Function Peak() As Double
+    ' Highest absolute sample, 0.0 … 1.0.
+    Dim m As Integer
+    Dim n As Integer = mData.Size \ 2
+    For i As Integer = 0 To n - 1
+      Dim v As Integer = Abs(mData.Int16Value(i * 2))
+      If v > m Then m = v
+    Next
+    Return Min(1.0, m / 32767.0)
+  End Function
+
+  Function Rms() As Double
+    ' Root mean square level, 0.0 … 1.0.
+    Dim n As Integer = mData.Size \ 2
+    If n = 0 Then Return 0
+    Dim sum As Double
+    For i As Integer = 0 To n - 1
+      Dim v As Double = mData.Int16Value(i * 2)
+      sum = sum + v * v
+    Next
+    Return Min(1.0, Sqrt(sum / n) / 32768.0)
+  End Function
+
+  Shared Function ToDecibel(level As Double) As Double
+    ' 0.0 … 1.0 → dBFS (-120 for silence).
+    If level <= 0.000001 Then Return -120
+    Return 20 * Log(level) / Log(10)
+  End Function
+
+  Function ToChannels(channels As Integer) As AudioBuffer
+    ' Down-mix (average) or up-mix (copy) to another channel count.
+    If channels = mChannels Then Return Clone
+    Dim frames As Integer = FrameCount
+    Dim b As New AudioBuffer(SampleRate, channels, frames)
+    For f As Integer = 0 To frames - 1
+      If channels = 1 Then
+        Dim sum As Integer
+        For c As Integer = 0 To mChannels - 1
+          sum = sum + mData.Int16Value((f * mChannels + c) * 2)
+        Next
+        b.mData.Int16Value(f * 2) = Clip16(sum / mChannels)
+      ElseIf mChannels = 1 Then
+        Dim v As Integer = mData.Int16Value(f * 2)
+        For c As Integer = 0 To channels - 1
+          b.mData.Int16Value((f * channels + c) * 2) = v
+        Next
+      Else
+        For c As Integer = 0 To channels - 1
+          Dim sc As Integer = Min(c, mChannels - 1)
+          b.mData.Int16Value((f * channels + c) * 2) = mData.Int16Value((f * mChannels + sc) * 2)
+        Next
+      End If
+    Next
+    Return b
+  End Function
+
+  Function ToMono() As AudioBuffer
+    Return ToChannels(1)
+  End Function
+
+  Function Resample(newRate As Integer) As AudioBuffer
+    ' Sample-rate conversion with a Hann-windowed sinc filter (band-limited, also for
+    ' down-sampling). For whole buffers (files, tones); live streams are converted by the
+    ' sound server instead.
+    If newRate = SampleRate Then Return Clone
+    If newRate < 1000 Or newRate > 384000 Then Raise New InvalidArgumentException("AudioBuffer.Resample: sample rate out of range")
+    Dim inFrames As Integer = FrameCount
+    Dim outFrames As Integer = Floor(inFrames * newRate / SampleRate)
+    Dim b As New AudioBuffer(newRate, mChannels, outFrames)
+    If outFrames = 0 Then Return b
+    Dim ratio As Double = SampleRate / newRate          ' source frames per output frame
+    Dim fc As Double = Min(1.0, newRate / SampleRate)   ' cut-off relative to source Nyquist
+    Dim halfWidth As Integer = Ceiling(8 / fc)
+    Const kPi As Double = 3.14159265358979
+    For o As Integer = 0 To outFrames - 1
+      Dim t As Double = o * ratio
+      Dim center As Integer = Floor(t)
+      Dim firstJ As Integer = Max(0, center - halfWidth + 1)
+      Dim lastJ As Integer = Min(inFrames - 1, center + halfWidth)
+      For c As Integer = 0 To mChannels - 1
+        Dim acc As Double
+        Dim wsum As Double
+        For j As Integer = firstJ To lastJ
+          Dim x As Double = t - j
+          Dim w As Double
+          If Abs(x) < 0.000000001 Then
+            w = 1.0
+          Else
+            Dim px As Double = kPi * x * fc
+            w = Sin(px) / px
+          End If
+          w = w * (0.5 + 0.5 * Cos(kPi * x / halfWidth))
+          acc = acc + w * mData.Int16Value((j * mChannels + c) * 2)
+          wsum = wsum + w
+        Next
+        If wsum <> 0 Then acc = acc / wsum
+        b.mData.Int16Value((o * mChannels + c) * 2) = Clip16(acc)
+      Next
+    Next
+    Return b
+  End Function
+
+  Function ConvertTo(sampleRate As Integer, channels As Integer) As AudioBuffer
+    Dim b As AudioBuffer = Self
+    If channels <> mChannels Then b = b.ToChannels(channels)
+    If sampleRate <> b.SampleRate Then b = b.Resample(sampleRate)
+    If b Is Self Then b = Clone
+    Return b
+  End Function
+End Class

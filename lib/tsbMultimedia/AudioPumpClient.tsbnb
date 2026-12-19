@@ -1,0 +1,6 @@
+Interface AudioPumpClient
+  ' Implemented by the stream classes of tsbMultimedia (AudioOutput, AudioInput).
+  ' AudioSystem calls these from its pump timer on the main thread.
+  Sub PumpService()
+  Sub PumpContextLost(message As String)
+End Interface

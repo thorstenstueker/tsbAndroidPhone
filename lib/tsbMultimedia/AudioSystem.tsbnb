@@ -1,0 +1,188 @@
+Module AudioSystem
+  ' The connection to the sound server (PulseAudio or PipeWire through pipewire-pulse).
+  ' One connection is shared by all streams of the program. It is opened by the first
+  ' AudioOutput/AudioInput (or explicitly with Start) and served by a timer on the main
+  ' thread, so a program must be handling events (desktop/web: automatically; console:
+  ' App.DoEvents) for audio to flow.
+
+  ' Name under which the program appears in the sound settings (pavucontrol, GNOME, KDE).
+  Protected Property ApplicationName As String = "tsbNeoBasic"
+  ' Icon name (freedesktop icon theme) shown by the sound settings; optional.
+  Protected Property ApplicationIcon As String
+  ' Interval of the pump timer in milliseconds. 10 ms keeps the latency of bridges low.
+  Protected Property PumpPeriod As Integer = 10
+  ' Text of the last error of Start (or of a lost connection).
+  Protected Property LastError As String
+
+  Private Property mMainloop As Ptr
+  Private Property mContext As Ptr
+  Private Property mPump As AudioPumpTimer
+  Private Property mClients() As WeakRef
+  Private Property mInPump As Boolean
+
+  Protected Function Start(timeoutMs As Integer = 3000) As Boolean
+    ' Connects to the sound server; returns True when the connection is ready.
+    If IsReady Then Return True
+    ReleaseConnection
+    LastError = ""
+    Try
+      mMainloop = PulseAPI.pa_mainloop_new
+    Catch e As FunctionNotFoundException
+      LastError = "libpulse is not installed (package pulseaudio-libs / libpulse0)."
+      Return False
+    End Try
+    If mMainloop = Nil Then
+      LastError = "Could not create the PulseAudio main loop."
+      Return False
+    End If
+    Dim props As Ptr = PulseAPI.pa_proplist_new
+    Call PulseAPI.pa_proplist_sets(props, "application.name", ApplicationName)
+    If ApplicationIcon <> "" Then Call PulseAPI.pa_proplist_sets(props, "application.icon_name", ApplicationIcon)
+    mContext = PulseAPI.pa_context_new_with_proplist(PulseAPI.pa_mainloop_get_api(mMainloop), ApplicationName, props)
+    PulseAPI.pa_proplist_free(props)
+    If mContext = Nil Then
+      LastError = "Could not create the PulseAudio context."
+      ReleaseConnection
+      Return False
+    End If
+    ' flag 1 = PA_CONTEXT_NOAUTOSPAWN: never start a sound server of our own
+    If PulseAPI.pa_context_connect(mContext, Nil, 1, Nil) < 0 Then
+      LastError = "No sound server: " + PulseAPI.ErrorText(PulseAPI.pa_context_errno(mContext))
+      ReleaseConnection
+      Return False
+    End If
+    Dim deadline As Double = System.Microseconds + timeoutMs * 1000.0
+    Do
+      Iterate(20000)
+      Dim st As Int32 = PulseAPI.pa_context_get_state(mContext)
+      If st = PulseAPI.ContextReady Then Exit Do
+      If st = PulseAPI.ContextFailed Or st = PulseAPI.ContextTerminated Then
+        LastError = "Connection to the sound server failed: " + PulseAPI.ErrorText(PulseAPI.pa_context_errno(mContext))
+        ReleaseConnection
+        Return False
+      End If
+      If System.Microseconds > deadline Then
+        LastError = "The sound server did not answer within " + Str(timeoutMs) + " ms."
+        ReleaseConnection
+        Return False
+      End If
+    Loop
+    If mPump = Nil Then
+      mPump = New AudioPumpTimer
+    End If
+    mPump.Period = Max(1, PumpPeriod)
+    mPump.Mode = Timer.ModeMultiple
+    mPump.Enabled = True
+    Return True
+  End Function
+
+  Protected Function IsReady() As Boolean
+    If mContext = Nil Then Return False
+    Return PulseAPI.pa_context_get_state(mContext) = PulseAPI.ContextReady
+  End Function
+
+  Protected Sub Stop()
+    ' Closes the connection. Open streams report an error and close.
+    NotifyLost("The audio system was stopped.")
+    ReleaseConnection
+  End Sub
+
+  Protected Function Context() As Ptr
+    ' Internal: the pa_context of the shared connection (Nil when not connected).
+    Return mContext
+  End Function
+
+  Protected Sub Iterate(timeoutUs As Integer)
+    ' Internal: one round of the main loop, waiting at most timeoutUs microseconds.
+    If mMainloop = Nil Then Return
+    If PulseAPI.pa_mainloop_prepare(mMainloop, timeoutUs) < 0 Then Return
+    If PulseAPI.pa_mainloop_poll(mMainloop) < 0 Then Return
+    Call PulseAPI.pa_mainloop_dispatch(mMainloop)
+  End Sub
+
+  Protected Function WaitForStream(s As Ptr, timeoutMs As Integer) As Int32
+    ' Internal: waits until a new stream is ready or has failed; returns its state.
+    Dim deadline As Double = System.Microseconds + timeoutMs * 1000.0
+    Do
+      Dim st As Int32 = PulseAPI.pa_stream_get_state(s)
+      If st = PulseAPI.StreamReady Or st = PulseAPI.StreamFailed Or st = PulseAPI.StreamTerminated Then Return st
+      If Not IsReady Then Return PulseAPI.StreamFailed
+      If System.Microseconds > deadline Then Return st
+      Iterate(20000)
+    Loop
+  End Function
+
+  Protected Function ContextErrorText() As String
+    If mContext = Nil Then Return "not connected"
+    Return PulseAPI.ErrorText(PulseAPI.pa_context_errno(mContext))
+  End Function
+
+  Protected Sub Register(client As Object)
+    ' Internal: client must implement AudioPumpClient.
+    If Not (client IsA AudioPumpClient) Then Return
+    Unregister(client)
+    mClients.Add(New WeakRef(client))
+  End Sub
+
+  Protected Sub Unregister(client As Object)
+    For i As Integer = mClients.LastIndex To 0 Step -1
+      Dim o As Object = mClients(i).Value
+      If o = Nil Or o = client Then mClients.RemoveAt(i)
+    Next
+  End Sub
+
+  Protected Sub Pump()
+    ' Internal: called by the pump timer. Runs the main loop without blocking and lets
+    ' every open stream move its data.
+    If mInPump Or mMainloop = Nil Then Return
+    mInPump = True
+    Dim rv As Int32
+    For i As Integer = 1 To 16
+      If PulseAPI.pa_mainloop_iterate(mMainloop, 0, rv) <= 0 Then Exit For
+    Next
+    Dim st As Int32 = PulseAPI.pa_context_get_state(mContext)
+    If st = PulseAPI.ContextFailed Or st = PulseAPI.ContextTerminated Then
+      LastError = "Connection to the sound server lost: " + ContextErrorText
+      mInPump = False
+      NotifyLost(LastError)
+      ReleaseConnection
+      Return
+    End If
+    For Each c As AudioPumpClient In LiveClients
+      c.PumpService
+    Next
+    mInPump = False
+  End Sub
+
+  Private Function LiveClients() As AudioPumpClient()
+    Dim result() As AudioPumpClient
+    For i As Integer = mClients.LastIndex To 0 Step -1
+      Dim o As Object = mClients(i).Value
+      If o = Nil Then
+        mClients.RemoveAt(i)
+      Else
+        result.Add(AudioPumpClient(o))
+      End If
+    Next
+    Return result
+  End Function
+
+  Private Sub NotifyLost(message As String)
+    For Each c As AudioPumpClient In LiveClients
+      c.PumpContextLost(message)
+    Next
+  End Sub
+
+  Private Sub ReleaseConnection()
+    If mPump <> Nil Then mPump.Mode = Timer.ModeOff
+    If mContext <> Nil Then
+      PulseAPI.pa_context_disconnect(mContext)
+      PulseAPI.pa_context_unref(mContext)
+      mContext = Nil
+    End If
+    If mMainloop <> Nil Then
+      PulseAPI.pa_mainloop_free(mMainloop)
+      mMainloop = Nil
+    End If
+  End Sub
+End Module

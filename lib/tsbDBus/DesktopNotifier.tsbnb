@@ -1,0 +1,94 @@
+Class DesktopNotifier
+  ' Desktop notifications (org.freedesktop.Notifications: GNOME, KDE, Xfce, …), with
+  ' buttons. A click on a button raises ActionInvoked with its key.
+
+  Event ActionInvoked(id As Integer, actionKey As String)
+  Event Closed(id As Integer)
+
+  Property AppName As String = "tsbNeoBasic"
+  Property LastError As String
+  Private Property mBus As DBusConnection
+  Private Property mIds() As Integer
+
+  Sub Destructor()
+    If mBus <> Nil Then
+      RemoveHandler mBus.SignalReceived, AddressOf OnSignal
+      mBus.Close
+    End If
+  End Sub
+
+  Function Show(summary As String, body As String, icon As String = "", actions() As String = Nil, urgency As Integer = 1, timeoutMs As Integer = -1, replacesId As Integer = 0, category As String = "", resident As Boolean = False) As Integer
+    ' Shows (or replaces) a notification; returns its id (0 on failure).
+    ' actions: pairs of key and label, e.g. Array("answer", "Annehmen", "reject", "Ablehnen").
+    ' urgency: 0 low, 1 normal, 2 critical (stays until clicked).
+    If Not EnsureBus Then Return 0
+    Dim m As DBusMessage = DBusMessage.NewMethodCall("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify")
+    m.AppendString(AppName)
+    m.AppendUInt32(replacesId)
+    m.AppendString(icon)
+    m.AppendString(summary)
+    m.AppendString(EscapeMarkup(body))
+    Dim acts() As String
+    If actions <> Nil Then acts = actions
+    m.AppendStringArray(acts)
+    Dim keys() As String = Array("urgency")
+    Dim values() As String = Array(Str(Max(0, Min(2, urgency))))
+    Dim types As String = "y"
+    If category <> "" Then
+      keys.Add("category")
+      values.Add(category)
+      types = types + "s"
+    End If
+    If resident Then
+      keys.Add("resident")
+      values.Add("True")
+      types = types + "b"
+    End If
+    m.AppendDict(keys, types, values)
+    m.AppendInt32(timeoutMs)
+    Dim r As DBusMessage = mBus.Call(m, 3000)
+    If r = Nil Or r.IsError Then
+      LastError = mBus.LastError
+      Return 0
+    End If
+    Dim id As Integer = r.Arg(0).AsInteger
+    If mIds.IndexOf(id) < 0 Then mIds.Add(id)
+    Return id
+  End Function
+
+  Sub CloseNotification(id As Integer)
+    If id <= 0 Or mBus = Nil Then Return
+    Dim m As DBusMessage = DBusMessage.NewMethodCall("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "CloseNotification")
+    m.AppendUInt32(id)
+    Call mBus.Send(m, 3000)
+  End Sub
+
+  Private Function EnsureBus() As Boolean
+    If mBus <> Nil And mBus.IsConnected Then Return True
+    mBus = New DBusConnection
+    If Not mBus.Open(False) Then
+      LastError = mBus.LastError
+      mBus = Nil
+      Return False
+    End If
+    AddHandler mBus.SignalReceived, AddressOf OnSignal
+    Call mBus.AddMatch("type='signal',interface='org.freedesktop.Notifications',path='/org/freedesktop/Notifications'")
+    Return True
+  End Function
+
+  Private Sub OnSignal(sender As DBusConnection, s As DBusMessage)
+    If s.Arg(0) = Nil Then Return
+    Dim id As Integer = s.Arg(0).AsInteger
+    If mIds.IndexOf(id) < 0 Then Return
+    If s.Member = "ActionInvoked" And s.Arg(1) <> Nil Then
+      RaiseEvent ActionInvoked(id, s.Arg(1).AsString)
+    ElseIf s.Member = "NotificationClosed" Then
+      mIds.RemoveAt(mIds.IndexOf(id))
+      RaiseEvent Closed(id)
+    End If
+  End Sub
+
+  Private Shared Function EscapeMarkup(s As String) As String
+    Return s.ReplaceAll("&", "&amp;").ReplaceAll("<", "&lt;").ReplaceAll(">", "&gt;")
+  End Function
+End Class

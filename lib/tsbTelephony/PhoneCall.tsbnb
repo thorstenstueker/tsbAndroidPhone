@@ -1,0 +1,122 @@
+Class PhoneCall
+  ' One call on a connected phone (org.pipewire.Telephony.Call1).
+
+  ' D-Bus object path, unique while the call exists.
+  Property Path As String
+  Property GatewayPath As String
+  ' Number of the other party (as the phone reports it, may be "" when withheld).
+  Property Number As String
+  ' Name from the phone's contacts (if the phone sends it).
+  Property Name As String
+  Property IncomingLine As String
+  ' dialing, alerting, incoming, waiting, active, held, response_and_hold, disconnected
+  Property State As String
+  Property Multiparty As Boolean
+  ' True when the call came in (first seen as incoming or waiting).
+  Property IsIncomingCall As Boolean
+  ' When the call was first seen and when it became active (Nil: never answered).
+  Property CreatedAt As DateTime
+  Property ConnectedAt As DateTime
+  Property EndedAt As DateTime
+  Private Property mService As WeakRef
+
+  Sub Constructor(service As TelephonyService, path As String)
+    mService = New WeakRef(service)
+    Self.Path = path
+    CreatedAt = DateTime.Now
+  End Sub
+
+  Computed IsRinging As Boolean
+    Get
+      Return State = "incoming" Or State = "waiting"
+    End Get
+  End Computed
+
+  Computed IsActive As Boolean
+    Get
+      Return State = "active"
+    End Get
+  End Computed
+
+  Computed IsHeld As Boolean
+    Get
+      Return State = "held" Or State = "response_and_hold"
+    End Get
+  End Computed
+
+  Computed IsOutgoingInProgress As Boolean
+    Get
+      Return State = "dialing" Or State = "alerting"
+    End Get
+  End Computed
+
+  ' Number or name for display.
+  Computed DisplayName As String
+    Get
+      If Name <> "" And Number <> "" Then Return Name + " (" + Number + ")"
+      If Name <> "" Then Return Name
+      If Number <> "" Then Return Number
+      Return "Unbekannt"
+    End Get
+  End Computed
+
+  ' Seconds since the call was answered (0 if not answered).
+  Computed DurationSeconds As Integer
+    Get
+      If ConnectedAt = Nil Then Return 0
+      Dim stopAt As DateTime = EndedAt
+      If stopAt = Nil Then stopAt = DateTime.Now
+      Return stopAt.SecondsFrom1970 - ConnectedAt.SecondsFrom1970
+    End Get
+  End Computed
+
+  Function Answer() As Boolean
+    Return Command("Answer")
+  End Function
+
+  Function Hangup() As Boolean
+    ' Ends an active call or rejects a ringing one.
+    Return Command("Hangup")
+  End Function
+
+  Sub ApplyProperties(props As DBusValue)
+    ' Internal: values from GetManagedObjects / PropertiesChanged.
+    If props = Nil Then Return
+    For Each key As String In props.Keys
+      Dim v As DBusValue = props.Lookup(key)
+      Select Case key
+      Case "LineIdentification"
+        Number = v.AsString
+      Case "Name"
+        Name = v.AsString
+      Case "IncomingLine"
+        IncomingLine = v.AsString
+      Case "Multiparty"
+        Multiparty = v.AsBoolean
+      Case "State"
+        SetState(v.AsString)
+      End Select
+    Next
+  End Sub
+
+  Sub SetState(newState As String)
+    If State = "" And (newState = "incoming" Or newState = "waiting") Then IsIncomingCall = True
+    State = newState
+    If newState = "active" And ConnectedAt = Nil Then ConnectedAt = DateTime.Now
+    If newState = "disconnected" And EndedAt = Nil Then EndedAt = DateTime.Now
+  End Sub
+
+  Private Function Command(method As String) As Boolean
+    Dim s As TelephonyService = Service
+    If s = Nil Then Return False
+    Dim m As DBusMessage = DBusMessage.NewMethodCall(TelephonyService.kServiceName, Path, TelephonyService.kCallInterface, method)
+    Return s.SendCommand(m, method + " " + DisplayName)
+  End Function
+
+  Private Function Service() As TelephonyService
+    If mService = Nil Then Return Nil
+    Dim o As Object = mService.Value
+    If o = Nil Then Return Nil
+    Return TelephonyService(o)
+  End Function
+End Class

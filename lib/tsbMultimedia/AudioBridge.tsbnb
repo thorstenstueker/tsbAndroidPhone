@@ -1,0 +1,140 @@
+Class AudioBridge
+  ' Connects an input device to an output device live (input → output), with gain, mute,
+  ' level and a bounded delay. A phone call uses two bridges:
+  '   phone (Bluetooth input)   → speaker / headset (output)
+  '   microphone (input)        → phone (Bluetooth output)
+  ' Both streams run at SampleRate; the sound server converts from and to the devices.
+
+  Event Error(message As String)
+
+  ' Device names ("" = default device), see AudioDevices.
+  Property InputDevice As String
+  Property OutputDevice As String
+  ' 16000 is the wide-band rate of Bluetooth calls (mSBC); 48000 for music quality.
+  Property SampleRate As Integer = 16000
+  Property Channels As Integer = 1
+  Property StreamName As String = "Bridge"
+  Property MediaRole As String = "phone"
+  ' Wanted buffering of the output in ms.
+  Property LatencyMs As Integer = 60
+  ' Delay that may pile up in the bridge before audio is dropped (clock drift).
+  Property MaxDelayMs As Integer = 150
+  ' Size of the pieces read from the input in ms.
+  Property FragmentMs As Integer = 10
+  Property LastError As String
+
+  Private Property mIn As AudioInput
+  Private Property mOut As AudioOutput
+  Private Property mGain As Double = 1.0
+  Private Property mMute As Boolean
+
+  Sub Destructor()
+    Stop
+  End Sub
+
+  Computed Gain As Double
+    Get
+      Return mGain
+    End Get
+    Set
+      mGain = Max(0.0, value)
+      If mOut <> Nil Then mOut.Gain = mGain
+    End Set
+  End Computed
+
+  ' Muted: silence is sent instead of the input (the streams keep running).
+  Computed Mute As Boolean
+    Get
+      Return mMute
+    End Get
+    Set
+      mMute = value
+      If mOut <> Nil Then mOut.Mute = value
+    End Set
+  End Computed
+
+  Computed IsRunning As Boolean
+    Get
+      Return mIn <> Nil And mOut <> Nil
+    End Get
+  End Computed
+
+  ' Peak level of the input, 0.0 … 1.0 (also while muted).
+  Computed Level As Double
+    Get
+      If mIn = Nil Then Return 0
+      Return mIn.Level
+    End Get
+  End Computed
+
+  Computed DroppedFrames As Integer
+    Get
+      If mOut = Nil Then Return 0
+      Return mOut.DroppedFrames
+    End Get
+  End Computed
+
+  Function Start() As Boolean
+    Stop
+    LastError = ""
+    mOut = New AudioOutput(SampleRate, Channels)
+    mOut.Device = OutputDevice
+    mOut.StreamName = StreamName
+    mOut.MediaRole = MediaRole
+    mOut.LatencyMs = LatencyMs
+    mOut.MaxQueueMs = MaxDelayMs
+    mOut.Gain = mGain
+    mOut.Mute = mMute
+    AddHandler mOut.Error, AddressOf OnOutputError
+    If Not mOut.Open Then
+      LastError = "Output: " + mOut.LastError
+      Stop
+      Return False
+    End If
+    mIn = New AudioInput(SampleRate, Channels)
+    mIn.Device = InputDevice
+    mIn.StreamName = StreamName
+    mIn.MediaRole = MediaRole
+    mIn.FragmentMs = FragmentMs
+    AddHandler mIn.DataAvailable, AddressOf OnData
+    AddHandler mIn.Error, AddressOf OnInputError
+    If Not mIn.Open Then
+      LastError = "Input: " + mIn.LastError
+      Stop
+      Return False
+    End If
+    Return True
+  End Function
+
+  Sub Stop()
+    If mIn <> Nil Then
+      Dim i As AudioInput = mIn
+      mIn = Nil
+      RemoveHandler i.DataAvailable, AddressOf OnData
+      RemoveHandler i.Error, AddressOf OnInputError
+      i.Close
+    End If
+    If mOut <> Nil Then
+      Dim o As AudioOutput = mOut
+      mOut = Nil
+      RemoveHandler o.Error, AddressOf OnOutputError
+      o.Close
+    End If
+  End Sub
+
+  Private Sub OnData(sender As AudioInput, buf As AudioBuffer)
+    If mOut <> Nil Then mOut.Write(buf)
+  End Sub
+
+  Private Sub OnInputError(sender As AudioInput, message As String)
+    LastError = "Input: " + message
+    Stop
+    RaiseEvent Error(LastError)
+  End Sub
+
+  Private Sub OnOutputError(sender As AudioOutput, message As String)
+    LastError = "Output: " + message
+    Stop
+    RaiseEvent Error(LastError)
+  End Sub
+End Class

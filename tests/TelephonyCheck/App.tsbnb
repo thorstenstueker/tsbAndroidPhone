@@ -1,0 +1,65 @@
+Class App Inherits ConsoleApplication
+  ' Shows phones and calls of the PipeWire telephony service and logs all events.
+  '   telephonycheck [seconds]          watch (default 30 s)
+  '   telephonycheck dial <number>      dial on the first phone, then watch
+  Property Svc As TelephonyService
+  Property Audio As CallAudio
+
+  Handles Function Run(args() As String) As Integer
+    Print "Bluetooth phones:"
+    For Each p As BluetoothPhoneInfo In BluetoothPhones.List(False)
+      Print "  " + p.ToString
+    Next
+    Svc = New TelephonyService
+    AddHandler Svc.Log, AddressOf OnLog
+    AddHandler Svc.CallChanged, AddressOf OnCallChanged
+    AddHandler Svc.GatewayChanged, AddressOf OnGatewayChanged
+    If Not Svc.Open Then
+      Print "error: " + Svc.LastError
+      Return 1
+    End If
+    Print "telephony service available: " + If(Svc.IsAvailable, "yes", "no") + " " + Svc.LastError
+    For Each g As PhoneGateway In Svc.Gateways
+      Print "  phone " + g.DisplayName + "  audio " + g.TransportState + " " + g.CodecName + "  vol " + Str(g.SpeakerVolume) + "/" + Str(g.MicrophoneVolume)
+    Next
+    Dim seconds As Integer = 30
+    If args.LastIndex >= 2 And args(1) = "dial" Then
+      Dim g As PhoneGateway = Svc.FirstGateway
+      If g = Nil Then
+        Print "no phone connected"
+        Return 1
+      End If
+      Call g.Dial(args(2))
+      seconds = 120
+    ElseIf args.LastIndex >= 1 Then
+      seconds = Val(args(1))
+    End If
+    Dim t0 As Double = System.Microseconds
+    While System.Microseconds - t0 < seconds * 1000000.0
+      App.DoEvents(20)
+    Wend
+    If Audio <> Nil Then Audio.Stop
+    Return 0
+  End Function
+
+  Sub OnLog(sender As TelephonyService, message As String)
+    Print Format(System.Microseconds / 1000000, "0.0") + "  " + message
+  End Sub
+
+  Sub OnCallChanged(sender As TelephonyService, c As PhoneCall)
+    Print "        call " + c.DisplayName + " → " + c.State
+  End Sub
+
+  Sub OnGatewayChanged(sender As TelephonyService, g As PhoneGateway)
+    If g.AudioActive And (Audio = Nil Or Not (Audio.IsRunning Or Audio.IsWaiting)) Then
+      Audio = New CallAudio
+      Audio.Address = g.Address
+      Call Audio.Start
+      Print "        starting call audio for " + g.Address
+    ElseIf Not g.AudioActive And Audio <> Nil Then
+      Audio.Stop
+      Audio = Nil
+      Print "        call audio stopped"
+    End If
+  End Sub
+End Class

@@ -1,0 +1,299 @@
+Class DBusMessage
+  ' A D-Bus message. Received messages are read completely when they arrive (Arguments);
+  ' messages to send are made with NewMethodCall and filled with the Append methods.
+
+  Property MessageType As Integer
+  Property Path As String
+  Property Interface As String
+  Property Member As String
+  Property Sender As String
+  Property ErrorName As String
+  Property Signature As String
+  Property ReplySerial As UInt32
+  Property Arguments() As DBusValue
+
+  Private Property mMsg As Ptr
+  ' keeps the C strings alive while libdbus may still look at them
+  Private Property mKeep() As MemoryBlock
+
+  Sub Destructor()
+    If mMsg <> Nil Then
+      DBusAPI.dbus_message_unref(mMsg)
+      mMsg = Nil
+    End If
+  End Sub
+
+  Shared Function NewMethodCall(destination As String, path As String, iface As String, method As String) As DBusMessage
+    Dim m As New DBusMessage
+    m.MessageType = DBusAPI.MessageMethodCall
+    m.Path = path
+    m.Interface = iface
+    m.Member = method
+    Dim d As MemoryBlock = DBusAPI.CStr(destination)
+    Dim i As MemoryBlock = DBusAPI.CStr(iface)
+    If iface = "" Then
+      m.mMsg = DBusAPI.dbus_message_new_method_call(d, path, Nil, method)
+    Else
+      m.mMsg = DBusAPI.dbus_message_new_method_call(d, path, i, method)
+    End If
+    If m.mMsg = Nil Then Raise New InvalidArgumentException("D-Bus: invalid path or name in method call " + iface + "." + method)
+    Return m
+  End Function
+
+  Shared Function FromNative(p As Ptr) As DBusMessage
+    ' Internal: reads a received message (the caller still owns and unrefs p).
+    Dim m As New DBusMessage
+    m.MessageType = DBusAPI.dbus_message_get_type(p)
+    m.Path = UTF8(DBusAPI.dbus_message_get_path(p))
+    m.Interface = UTF8(DBusAPI.dbus_message_get_interface(p))
+    m.Member = UTF8(DBusAPI.dbus_message_get_member(p))
+    m.Sender = UTF8(DBusAPI.dbus_message_get_sender(p))
+    m.ErrorName = UTF8(DBusAPI.dbus_message_get_error_name(p))
+    m.Signature = UTF8(DBusAPI.dbus_message_get_signature(p))
+    m.ReplySerial = DBusAPI.dbus_message_get_reply_serial(p)
+    Dim it As New MemoryBlock(DBusAPI.kIterSize)
+    If DBusAPI.dbus_message_iter_init(p, it) <> 0 Then m.Arguments = ReadAll(it, 0)
+    Return m
+  End Function
+
+  Function NativeHandle() As Ptr
+    Return mMsg
+  End Function
+
+  Function IsError() As Boolean
+    Return MessageType = DBusAPI.MessageError
+  End Function
+
+  Function IsSignal(ifaceName As String, memberName As String) As Boolean
+    ' (names are case-insensitive: a parameter called "member" would hide the property Member)
+    Return MessageType = DBusAPI.MessageSignal And Self.Interface = ifaceName And Self.Member = memberName
+  End Function
+
+  Function Arg(index As Integer) As DBusValue
+    ' Argument index (0-based) or Nil.
+    If index < 0 Or index > Arguments.LastIndex Then Return Nil
+    Return Arguments(index)
+  End Function
+
+  Function ErrorText() As String
+    ' For error replies: name and message.
+    If Not IsError Then Return ""
+    Dim a As DBusValue = Arg(0)
+    If a = Nil Then Return ErrorName
+    Return ErrorName + ": " + a.AsString
+  End Function
+
+  ' ── building ──
+
+  Sub AppendString(s As String)
+    AppendBasicString(Asc("s"), s, False)
+  End Sub
+
+  Sub AppendObjectPath(path As String)
+    AppendBasicString(Asc("o"), path, False)
+  End Sub
+
+  Sub AppendBoolean(b As Boolean)
+    Dim v As New MemoryBlock(8)
+    If b Then v.UInt32Value(0) = 1
+    AppendBasic(Asc("b"), v, False)
+  End Sub
+
+  Sub AppendByte(n As Integer)
+    Dim v As New MemoryBlock(8)
+    v.UInt8Value(0) = n
+    AppendBasic(Asc("y"), v, False)
+  End Sub
+
+  Sub AppendInt32(n As Integer)
+    Dim v As New MemoryBlock(8)
+    v.Int32Value(0) = n
+    AppendBasic(Asc("i"), v, False)
+  End Sub
+
+  Sub AppendUInt32(n As Integer)
+    Dim v As New MemoryBlock(8)
+    v.UInt32Value(0) = n
+    AppendBasic(Asc("u"), v, False)
+  End Sub
+
+  Sub AppendVariantString(s As String)
+    AppendBasicString(Asc("s"), s, True)
+  End Sub
+
+  Sub AppendVariantBoolean(b As Boolean)
+    Dim v As New MemoryBlock(8)
+    If b Then v.UInt32Value(0) = 1
+    AppendBasic(Asc("b"), v, True)
+  End Sub
+
+  Sub AppendVariantByte(n As Integer)
+    Dim v As New MemoryBlock(8)
+    v.UInt8Value(0) = n
+    AppendBasic(Asc("y"), v, True)
+  End Sub
+
+  Sub AppendVariantInt32(n As Integer)
+    Dim v As New MemoryBlock(8)
+    v.Int32Value(0) = n
+    AppendBasic(Asc("i"), v, True)
+  End Sub
+
+  Sub AppendStringArray(items() As String)
+    ' as
+    Dim it As MemoryBlock = AppendIter
+    Dim sig As MemoryBlock = DBusAPI.CStr("s")
+    Dim sub As New MemoryBlock(DBusAPI.kIterSize)
+    If DBusAPI.dbus_message_iter_open_container(it, Asc("a"), sig, sub) = 0 Then Raise New OutOfMemoryException
+    For Each item As String In items
+      PutString(sub, Asc("s"), item)
+    Next
+    If DBusAPI.dbus_message_iter_close_container(it, sub) = 0 Then Raise New OutOfMemoryException
+  End Sub
+
+  Sub AppendDict(keys() As String, types As String, values() As String)
+    ' a{sv}: entry i has key keys(i) and a variant of type types.Middle(i, 1)
+    ' ("s" string, "b" boolean "True"/"False", "y" byte, "i" int32, "u" uint32) with the value values(i).
+    Dim it As MemoryBlock = AppendIter
+    Dim sig As MemoryBlock = DBusAPI.CStr("{sv}")
+    Dim arr As New MemoryBlock(DBusAPI.kIterSize)
+    If DBusAPI.dbus_message_iter_open_container(it, Asc("a"), sig, arr) = 0 Then Raise New OutOfMemoryException
+    For i As Integer = 0 To keys.LastIndex
+      Dim t As String = types.Middle(i, 1)
+      Dim entry As New MemoryBlock(DBusAPI.kIterSize)
+      If DBusAPI.dbus_message_iter_open_container(arr, Asc("e"), Nil, entry) = 0 Then Raise New OutOfMemoryException
+      PutString(entry, Asc("s"), keys(i))
+      Dim vsig As MemoryBlock = DBusAPI.CStr(t)
+      Dim v As New MemoryBlock(DBusAPI.kIterSize)
+      If DBusAPI.dbus_message_iter_open_container(entry, Asc("v"), vsig, v) = 0 Then Raise New OutOfMemoryException
+      Dim raw As New MemoryBlock(8)
+      Select Case t
+      Case "s"
+        PutString(v, Asc("s"), values(i))
+      Case "b"
+        If values(i) = "True" Or values(i) = "true" Or values(i) = "1" Then raw.UInt32Value(0) = 1
+        Call DBusAPI.dbus_message_iter_append_basic(v, Asc("b"), raw)
+      Case "y"
+        raw.UInt8Value(0) = Val(values(i))
+        Call DBusAPI.dbus_message_iter_append_basic(v, Asc("y"), raw)
+      Case "i"
+        raw.Int32Value(0) = Val(values(i))
+        Call DBusAPI.dbus_message_iter_append_basic(v, Asc("i"), raw)
+      Case "u"
+        raw.UInt32Value(0) = Val(values(i))
+        Call DBusAPI.dbus_message_iter_append_basic(v, Asc("u"), raw)
+      Case Else
+        Raise New InvalidArgumentException("D-Bus: AppendDict supports s, b, y, i and u")
+      End Select
+      Call DBusAPI.dbus_message_iter_close_container(entry, v)
+      Call DBusAPI.dbus_message_iter_close_container(arr, entry)
+    Next
+    If DBusAPI.dbus_message_iter_close_container(it, arr) = 0 Then Raise New OutOfMemoryException
+  End Sub
+
+  Private Function AppendIter() As MemoryBlock
+    If mMsg = Nil Then Raise New UnsupportedOperationException("D-Bus: only new messages can be filled")
+    Dim it As New MemoryBlock(DBusAPI.kIterSize)
+    DBusAPI.dbus_message_iter_init_append(mMsg, it)
+    Return it
+  End Function
+
+  Private Sub PutString(it As MemoryBlock, typeCode As Integer, s As String)
+    Dim sb As MemoryBlock = DBusAPI.CStr(s)
+    mKeep.Add(sb)
+    Dim v As New MemoryBlock(8)
+    v.Ptr(0) = sb.Data
+    If DBusAPI.dbus_message_iter_append_basic(it, typeCode, v) = 0 Then Raise New InvalidArgumentException("D-Bus: invalid string")
+  End Sub
+
+  Private Sub AppendBasicString(typeCode As Integer, s As String, inVariant As Boolean)
+    Dim sb As MemoryBlock = DBusAPI.CStr(s)
+    mKeep.Add(sb)
+    Dim v As New MemoryBlock(8)
+    v.Ptr(0) = sb.Data
+    AppendBasic(typeCode, v, inVariant)
+  End Sub
+
+  Private Sub AppendBasic(typeCode As Integer, value As MemoryBlock, inVariant As Boolean)
+    If mMsg = Nil Then Raise New UnsupportedOperationException("D-Bus: only new messages can be filled")
+    Dim it As New MemoryBlock(DBusAPI.kIterSize)
+    DBusAPI.dbus_message_iter_init_append(mMsg, it)
+    Dim ok As UInt32
+    If inVariant Then
+      Dim sig As MemoryBlock = DBusAPI.CStr(Chr(typeCode))
+      Dim sub As New MemoryBlock(DBusAPI.kIterSize)
+      If DBusAPI.dbus_message_iter_open_container(it, Asc("v"), sig, sub) = 0 Then Raise New OutOfMemoryException
+      ok = DBusAPI.dbus_message_iter_append_basic(sub, typeCode, value)
+      If DBusAPI.dbus_message_iter_close_container(it, sub) = 0 Then ok = 0
+    Else
+      ok = DBusAPI.dbus_message_iter_append_basic(it, typeCode, value)
+    End If
+    If ok = 0 Then Raise New InvalidArgumentException("D-Bus: value could not be added (invalid string or path?)")
+  End Sub
+
+  ' ── reading ──
+
+  Private Shared Function ReadAll(it As MemoryBlock, depth As Integer) As DBusValue()
+    Dim result() As DBusValue
+    If depth > 32 Then Return result
+    Do
+      Dim t As Int32 = DBusAPI.dbus_message_iter_get_arg_type(it)
+      If t = 0 Then Exit Do
+      result.Add(ReadOne(it, t, depth))
+      If DBusAPI.dbus_message_iter_next(it) = 0 Then Exit Do
+    Loop
+    Return result
+  End Function
+
+  Private Shared Function ReadOne(it As MemoryBlock, t As Int32, depth As Integer) As DBusValue
+    Dim v As New DBusValue
+    v.Kind = Chr(t)
+    Dim buf As New MemoryBlock(8)
+    Select Case v.Kind
+    Case "s", "o", "g"
+      DBusAPI.dbus_message_iter_get_basic(it, buf)
+      Dim p As Ptr = buf.Ptr(0)
+      If p <> Nil Then
+        v.Value = UTF8(p.CString(0))
+      Else
+        v.Value = ""
+      End If
+    Case "y"
+      DBusAPI.dbus_message_iter_get_basic(it, buf)
+      v.Value = buf.UInt8Value(0)
+    Case "b"
+      DBusAPI.dbus_message_iter_get_basic(it, buf)
+      v.Value = (buf.UInt32Value(0) <> 0)
+    Case "n"
+      DBusAPI.dbus_message_iter_get_basic(it, buf)
+      v.Value = buf.Int16Value(0)
+    Case "q"
+      DBusAPI.dbus_message_iter_get_basic(it, buf)
+      v.Value = buf.UInt16Value(0)
+    Case "i"
+      DBusAPI.dbus_message_iter_get_basic(it, buf)
+      v.Value = buf.Int32Value(0)
+    Case "u"
+      DBusAPI.dbus_message_iter_get_basic(it, buf)
+      v.Value = buf.UInt32Value(0)
+    Case "x", "t"
+      DBusAPI.dbus_message_iter_get_basic(it, buf)
+      v.Value = buf.Int64Value(0)
+    Case "d"
+      DBusAPI.dbus_message_iter_get_basic(it, buf)
+      v.Value = buf.DoubleValue(0)
+    Case "h"
+      ' file descriptors are not taken over (get_basic would duplicate the descriptor)
+      v.Value = -1
+    Case "a", "r", "e", "v"
+      Dim sub As New MemoryBlock(DBusAPI.kIterSize)
+      DBusAPI.dbus_message_iter_recurse(it, sub)
+      v.Children = ReadAll(sub, depth + 1)
+    End Select
+    Return v
+  End Function
+
+  Private Shared Function UTF8(s As String) As String
+    Return DefineEncoding(s, Encodings.UTF8)
+  End Function
+End Class

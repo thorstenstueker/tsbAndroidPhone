@@ -1,0 +1,20 @@
+Class BluetoothPhoneInfo
+  ' A Bluetooth device known to BlueZ that can act as phone (offers HFP audio gateway).
+  Property Path As String
+  Property Address As String
+  Property Name As String
+  Property Paired As Boolean
+  Property Trusted As Boolean
+  Property Connected As Boolean
+  Property Icon As String
+
+  Function ToString() As String
+    Dim s As String = Name + " [" + Address + "]"
+    If Connected Then
+      s = s + " verbunden"
+    ElseIf Paired Then
+      s = s + " gekoppelt"
+    End If
+    Return s
+  End Function
+End Class

@@ -1,0 +1,57 @@
+Module EchoCanceller
+  ' Acoustic echo cancellation by the sound server (module-echo-cancel, WebRTC method):
+  ' a virtual microphone (SourceName) from which what plays on the virtual speaker
+  ' (SinkName) is removed. For calls over loudspeakers: play the far end to SinkName and
+  ' record from SourceName. With a headset it is not needed.
+
+  Protected Const SourceName As String = "tsbnb_echocancel_source"
+  Protected Const SinkName As String = "tsbnb_echocancel_sink"
+  Protected Property LastError As String
+  Private Property mModule As Integer = -1
+
+  Protected Function IsEnabled() As Boolean
+    Return mModule >= 0
+  End Function
+
+  Protected Function Enable(microphone As String = "", speaker As String = "") As Boolean
+    ' Loads the module on the given devices ("" = defaults). Device names come from
+    ' AudioDevices and are checked against the characters such names have.
+    If mModule >= 0 Then Return True
+    LastError = ""
+    If Not SafeName(microphone) Or Not SafeName(speaker) Then
+      LastError = "invalid device name"
+      Return False
+    End If
+    Dim args As String = "load-module module-echo-cancel aec_method=webrtc source_name=" + SourceName + " sink_name=" + SinkName
+    args = args + " source_properties=device.description=Echo-unterdrückt sink_properties=device.description=Echo-unterdrückt"
+    If microphone <> "" Then args = args + " source_master=" + microphone
+    If speaker <> "" Then args = args + " sink_master=" + speaker
+    Dim sh As New Shell
+    sh.TimeOut = 8000
+    sh.Execute("LC_ALL=C /usr/bin/pactl " + args + " 2>&1")
+    Dim out As String = sh.Result.Trim
+    If sh.ExitCode <> 0 Or Val(out) <= 0 And out <> "0" Then
+      LastError = "module-echo-cancel: " + out
+      Return False
+    End If
+    mModule = Val(out)
+    Return True
+  End Function
+
+  Protected Sub Disable()
+    If mModule < 0 Then Return
+    Dim sh As New Shell
+    sh.TimeOut = 5000
+    sh.Execute("LC_ALL=C /usr/bin/pactl unload-module " + Str(mModule) + " 2>&1")
+    mModule = -1
+  End Sub
+
+  Private Function SafeName(s As String) As Boolean
+    Dim allowed As String = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-"
+    If s.Length > 200 Then Return False
+    For i As Integer = 0 To s.Length - 1
+      If allowed.IndexOf(s.Middle(i, 1)) < 0 Then Return False
+    Next
+    Return True
+  End Function
+End Module

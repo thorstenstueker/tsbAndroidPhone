@@ -1,0 +1,349 @@
+Class AudioOutput Implements AudioPumpClient
+  ' A playback stream to a sound device (speaker, headset, Bluetooth, …).
+  ' Write audio with Write; it is queued and handed to the sound server as it needs it.
+  ' When the queue is empty and the server wants more, NeedData is raised.
+
+  Event NeedData(frames As Integer)
+  Event Drained()
+  Event Error(message As String)
+
+  ' Sink name from AudioDevices.Outputs (AudioDeviceInfo.Name); "" = the default output.
+  Property Device As String
+  Property StreamName As String = "Playback"
+  ' media.role for the sound server: "phone", "music", "event", "video", "game", "a11y", …
+  ' ("phone" lets the desktop treat the stream as a call, e.g. pause music, echo cancel).
+  Property MediaRole As String
+  ' Wanted buffer length in the server (latency) in ms.
+  Property LatencyMs As Integer = 60
+  ' Upper limit for the local queue in ms; older audio is dropped beyond it. 0 = no limit.
+  ' Live sources (AudioBridge) use it so that clock drift cannot pile up delay.
+  Property MaxQueueMs As Integer = 0
+  ' Software volume, 1.0 = unchanged.
+  Property Gain As Double = 1.0
+  Property Mute As Boolean
+  Property LastError As String
+  ' Number of frames that were dropped because of MaxQueueMs.
+  Property DroppedFrames As Integer
+
+  Private Property mRate As Integer
+  Private Property mChannels As Integer
+  Private Property mStream As Ptr
+  Private Property mQueue() As MemoryBlock
+  Private Property mQueueOffset As Integer
+  Private Property mQueuedBytes As Integer
+  Private Property mDrainOp As Ptr
+  Private Property mDraining As Boolean
+  Private Property mPaused As Boolean
+  Private Property mFramesWritten As Integer
+
+  Sub Constructor(sampleRate As Integer = 48000, channels As Integer = 1)
+    If sampleRate < 1000 Or sampleRate > 384000 Then Raise New InvalidArgumentException("AudioOutput: sample rate out of range")
+    If channels < 1 Or channels > 8 Then Raise New InvalidArgumentException("AudioOutput: 1 to 8 channels")
+    mRate = sampleRate
+    mChannels = channels
+  End Sub
+
+  Sub Destructor()
+    Close
+  End Sub
+
+  Computed SampleRate As Integer
+    Get
+      Return mRate
+    End Get
+  End Computed
+
+  Computed Channels As Integer
+    Get
+      Return mChannels
+    End Get
+  End Computed
+
+  Computed IsOpen As Boolean
+    Get
+      Return mStream <> Nil
+    End Get
+  End Computed
+
+  Computed IsPaused As Boolean
+    Get
+      Return mPaused
+    End Get
+  End Computed
+
+  ' Audio waiting in the local queue (not yet handed to the server).
+  Computed QueuedMs As Double
+    Get
+      Return mQueuedBytes / (mChannels * 2) * 1000.0 / mRate
+    End Get
+  End Computed
+
+  ' Frames handed to the server since Open.
+  Computed FramesWritten As Integer
+    Get
+      Return mFramesWritten
+    End Get
+  End Computed
+
+  ' Name of the sink the server actually plays to.
+  Computed ActualDevice As String
+    Get
+      If mStream = Nil Then Return ""
+      Return PulseAPI.pa_stream_get_device_name(mStream)
+    End Get
+  End Computed
+
+  Function Open() As Boolean
+    If mStream <> Nil Then Return True
+    LastError = ""
+    If Not AudioSystem.Start Then
+      LastError = AudioSystem.LastError
+      Return False
+    End If
+    Dim props As Ptr = PulseAPI.pa_proplist_new
+    If MediaRole <> "" Then Call PulseAPI.pa_proplist_sets(props, "media.role", MediaRole)
+    Dim ss As MemoryBlock = PulseAPI.SampleSpec(mRate, mChannels)
+    mStream = PulseAPI.pa_stream_new_with_proplist(AudioSystem.Context, StreamName, ss, Nil, props)
+    PulseAPI.pa_proplist_free(props)
+    If mStream = Nil Then
+      LastError = "Could not create the stream: " + AudioSystem.ContextErrorText
+      Return False
+    End If
+    Dim tlen As UInt32 = Max(5, LatencyMs) * mRate \ 1000 * mChannels * 2
+    ' prebuf = 0: start at once and never pause on an underrun. With the default (prebuf =
+    ' tlength) every short underrun stops playback until the buffer is full again, and the
+    ' stream falls behind real time - fatal for live audio at low latency.
+    Dim attr As MemoryBlock = PulseAPI.BufferAttr(PulseAPI.kDefault, tlen, 0, PulseAPI.kDefault, PulseAPI.kDefault)
+    Dim rc As Int32
+    If Device = "" Then
+      rc = PulseAPI.pa_stream_connect_playback(mStream, Nil, attr, PulseAPI.FlagAdjustLatency, Nil, Nil)
+    Else
+      Dim dev As MemoryBlock = CStringBlock(Device)
+      rc = PulseAPI.pa_stream_connect_playback(mStream, dev, attr, PulseAPI.FlagAdjustLatency, Nil, Nil)
+    End If
+    If rc < 0 Then
+      LastError = "Could not connect the stream: " + AudioSystem.ContextErrorText
+      ReleaseStream
+      Return False
+    End If
+    Dim st As Int32 = AudioSystem.WaitForStream(mStream, 3000)
+    If st <> PulseAPI.StreamReady Then
+      LastError = "The output device is not available: " + AudioSystem.ContextErrorText
+      ReleaseStream
+      Return False
+    End If
+    If Device <> "" And ActualDevice <> Device Then
+      ' PipeWire moves a stream for an unknown device to the default one instead of failing
+      LastError = "Output device not found: " + Device
+      ReleaseStream
+      Return False
+    End If
+    mFramesWritten = 0
+    DroppedFrames = 0
+    mPaused = False
+    AudioSystem.Register(Self)
+    Return True
+  End Function
+
+  Sub Close()
+    AudioSystem.Unregister(Self)
+    ReleaseStream
+    ClearQueue
+  End Sub
+
+  Sub Write(buf As AudioBuffer)
+    ' Queues audio. Other sample rates or channel counts are converted.
+    If buf = Nil Or buf.FrameCount = 0 Then Return
+    If buf.SampleRate <> mRate Or buf.Channels <> mChannels Then
+      WriteBytes(buf.ConvertTo(mRate, mChannels).Data)
+    Else
+      WriteBytes(buf.Data)
+    End If
+  End Sub
+
+  Sub WriteBytes(data As MemoryBlock)
+    ' Queues raw samples in the stream's format (16-bit little endian, interleaved).
+    If data = Nil Or data.Size = 0 Then Return
+    Dim frameBytes As Integer = mChannels * 2
+    Dim usable As Integer = data.Size - (data.Size Mod frameBytes)
+    If usable <= 0 Then Return
+    mQueue.Add(data.MidB(0, usable))
+    mQueuedBytes = mQueuedBytes + usable
+    mDraining = False
+    LimitQueue
+  End Sub
+
+  Sub Pause()
+    If mStream = Nil Or mPaused Then Return
+    PulseAPI.ReleaseOperation(PulseAPI.pa_stream_cork(mStream, 1, Nil, Nil))
+    mPaused = True
+  End Sub
+
+  Sub Resume()
+    If mStream = Nil Or Not mPaused Then Return
+    PulseAPI.ReleaseOperation(PulseAPI.pa_stream_cork(mStream, 0, Nil, Nil))
+    mPaused = False
+  End Sub
+
+  Sub Flush()
+    ' Drops everything not yet played (local queue and server buffer).
+    ClearQueue
+    CancelDrain
+    If mStream <> Nil Then PulseAPI.ReleaseOperation(PulseAPI.pa_stream_flush(mStream, Nil, Nil))
+  End Sub
+
+  Sub Drain()
+    ' Plays out everything that is queued; Drained is raised when the device has played it.
+    If mStream = Nil Then Return
+    mDraining = True
+  End Sub
+
+  ' ── AudioPumpClient ──
+
+  Sub PumpService()
+    If mStream = Nil Then Return
+    Dim st As Int32 = PulseAPI.pa_stream_get_state(mStream)
+    If st = PulseAPI.StreamFailed Or st = PulseAPI.StreamTerminated Then
+      Fail("The output stream was closed by the sound server (device removed?).")
+      Return
+    End If
+    If st <> PulseAPI.StreamReady Then Return
+    If Not mPaused Then
+      FeedServer
+      If mQueuedBytes = 0 And Not mDraining Then
+        Dim free As Integer = PulseAPI.pa_stream_writable_size(mStream) \ (mChannels * 2)
+        If free > 0 Then
+          RaiseEvent NeedData(free)
+          If mStream = Nil Then Return
+          FeedServer
+        End If
+      End If
+    End If
+    If mDraining And mQueuedBytes = 0 And mDrainOp = Nil Then
+      mDrainOp = PulseAPI.pa_stream_drain(mStream, Nil, Nil)
+    End If
+    If mDrainOp <> Nil Then
+      Dim os As Int32 = PulseAPI.pa_operation_get_state(mDrainOp)
+      If os <> PulseAPI.OperationRunning Then
+        PulseAPI.pa_operation_unref(mDrainOp)
+        mDrainOp = Nil
+        mDraining = False
+        If os = PulseAPI.OperationDone Then RaiseEvent Drained
+      End If
+    End If
+  End Sub
+
+  Sub PumpContextLost(message As String)
+    Fail(message)
+  End Sub
+
+  ' ── internals ──
+
+  Private Sub FeedServer()
+    Dim frameBytes As Integer = mChannels * 2
+    Do
+      If mQueuedBytes = 0 Or mQueue.Count = 0 Then Exit Do
+      Dim free As Integer = PulseAPI.pa_stream_writable_size(mStream)
+      free = free - (free Mod frameBytes)
+      If free <= 0 Then Exit Do
+      Dim head As MemoryBlock = mQueue(0)
+      Dim avail As Integer = head.Size - mQueueOffset
+      Dim n As Integer = Min(free, avail)
+      Dim chunk As MemoryBlock
+      If mQueueOffset = 0 And n = head.Size Then
+        chunk = head
+      Else
+        chunk = head.MidB(mQueueOffset, n)
+      End If
+      If Mute Then
+        chunk = New MemoryBlock(n)
+      ElseIf Gain <> 1.0 Then
+        chunk = ScaledCopy(chunk, Gain)
+      End If
+      If PulseAPI.pa_stream_write(mStream, chunk, n, Nil, 0, 0) < 0 Then
+        Fail("Writing to the output stream failed: " + AudioSystem.ContextErrorText)
+        Exit Do
+      End If
+      mFramesWritten = mFramesWritten + n \ frameBytes
+      mQueuedBytes = mQueuedBytes - n
+      mQueueOffset = mQueueOffset + n
+      If mQueueOffset >= head.Size Then
+        mQueue.RemoveAt(0)
+        mQueueOffset = 0
+      End If
+    Loop
+  End Sub
+
+  Private Sub LimitQueue()
+    If MaxQueueMs <= 0 Then Return
+    Dim frameBytes As Integer = mChannels * 2
+    Dim limit As Integer = MaxQueueMs * mRate \ 1000 * frameBytes
+    While mQueuedBytes > limit And mQueue.Count > 0
+      Dim excess As Integer = mQueuedBytes - limit
+      Dim head As MemoryBlock = mQueue(0)
+      Dim avail As Integer = head.Size - mQueueOffset
+      If excess >= avail Then
+        mQueue.RemoveAt(0)
+        mQueueOffset = 0
+        mQueuedBytes = mQueuedBytes - avail
+        DroppedFrames = DroppedFrames + avail \ frameBytes
+      Else
+        Dim cut As Integer = excess + ((frameBytes - (excess Mod frameBytes)) Mod frameBytes)
+        cut = Min(cut, avail)
+        mQueueOffset = mQueueOffset + cut
+        mQueuedBytes = mQueuedBytes - cut
+        DroppedFrames = DroppedFrames + cut \ frameBytes
+      End If
+    Wend
+  End Sub
+
+  Private Shared Function ScaledCopy(src As MemoryBlock, gain As Double) As MemoryBlock
+    Dim n As Integer = src.Size \ 2
+    Dim out As New MemoryBlock(n * 2)
+    out.LittleEndian = True
+    src.LittleEndian = True
+    For i As Integer = 0 To n - 1
+      out.Int16Value(i * 2) = AudioBuffer.Clip16(src.Int16Value(i * 2) * gain)
+    Next
+    Return out
+  End Function
+
+  Private Shared Function CStringBlock(s As String) As MemoryBlock
+    ' A NUL-terminated copy that stays valid for the whole call.
+    Dim n As Integer = LenB(s)
+    Dim mb As New MemoryBlock(n + 1)
+    mb.StringValue(0, n) = s
+    Return mb
+  End Function
+
+  Private Sub ClearQueue()
+    mQueue.RemoveAll
+    mQueueOffset = 0
+    mQueuedBytes = 0
+  End Sub
+
+  Private Sub CancelDrain()
+    If mDrainOp <> Nil Then
+      PulseAPI.pa_operation_cancel(mDrainOp)
+      PulseAPI.pa_operation_unref(mDrainOp)
+      mDrainOp = Nil
+    End If
+    mDraining = False
+  End Sub
+
+  Private Sub ReleaseStream()
+    CancelDrain
+    If mStream <> Nil Then
+      Call PulseAPI.pa_stream_disconnect(mStream)
+      PulseAPI.pa_stream_unref(mStream)
+      mStream = Nil
+    End If
+    mPaused = False
+  End Sub
+
+  Private Sub Fail(message As String)
+    LastError = message
+    Close
+    RaiseEvent Error(message)
+  End Sub
+End Class

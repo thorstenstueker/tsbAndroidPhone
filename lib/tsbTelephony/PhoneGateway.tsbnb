@@ -1,0 +1,190 @@
+Class PhoneGateway
+  ' A connected phone (Bluetooth "audio gateway"): org.pipewire.Telephony.AudioGateway1
+  ' and AudioGatewayTransport1.
+
+  Property Path As String
+  ' Bluetooth address AA:BB:CC:DD:EE:FF.
+  Property Address As String
+  ' Name of the phone (from BlueZ, filled by TelephonyService when available).
+  Property DeviceName As String
+  ' Volumes as the phone reports them, 0 … 15.
+  Property SpeakerVolume As Integer = -1
+  Property MicrophoneVolume As Integer = -1
+  ' Audio connection (SCO): "idle", "pending", "active" (as PipeWire reports it).
+  Property TransportState As String
+  ' Codec of the audio connection: 1 = CVSD (8 kHz), 2 = mSBC (16 kHz), 3 = LC3-SWB.
+  Property Codec As Integer
+  Property RejectSCO As Boolean
+  Private Property mService As WeakRef
+
+  Sub Constructor(service As TelephonyService, path As String)
+    mService = New WeakRef(service)
+    Self.Path = path
+  End Sub
+
+  Computed DisplayName As String
+    Get
+      If DeviceName <> "" Then Return DeviceName
+      If Address <> "" Then Return Address
+      Return Path
+    End Get
+  End Computed
+
+  Computed AudioActive As Boolean
+    Get
+      Return TransportState = "active"
+    End Get
+  End Computed
+
+  Computed CodecName As String
+    Get
+      Select Case Codec
+      Case 1
+        Return "CVSD (8 kHz)"
+      Case 2
+        Return "mSBC (16 kHz)"
+      Case 3
+        Return "LC3-SWB (32 kHz)"
+      Case 0
+        Return ""
+      Case Else
+        Return "Codec " + Str(Codec)
+      End Select
+    End Get
+  End Computed
+
+  Function Calls() As PhoneCall()
+    Dim s As TelephonyService = Service
+    Dim result() As PhoneCall
+    If s = Nil Then Return result
+    For Each c As PhoneCall In s.Calls
+      If c.GatewayPath = Path Then result.Add(c)
+    Next
+    Return result
+  End Function
+
+  Function Dial(number As String) As Boolean
+    ' Starts a call. Allowed: digits, +, *, #; spaces, '-', '/', '.', '(' and ')' are removed.
+    ' Anything else (letters, ';', …) rejects the whole input instead of being dropped.
+    Dim formatting As String = "0123456789+*# -/()."
+    For i As Integer = 0 To number.Length - 1
+      If formatting.IndexOf(number.Middle(i, 1)) < 0 Then Return False
+    Next
+    Dim clean As String = CleanNumber(number)
+    If clean = "" Then Return False
+    Dim m As DBusMessage = NewCall("Dial")
+    m.AppendString(clean)
+    Return SendIt(m, "Dial " + clean)
+  End Function
+
+  Function SendTones(tones As String) As Boolean
+    ' DTMF during a call (0-9 * # A-D).
+    Dim clean As String = CleanNumber(tones).ReplaceAll("+", "")
+    If clean = "" Then Return False
+    Dim m As DBusMessage = NewCall("SendTones")
+    m.AppendString(clean)
+    Return SendIt(m, "SendTones")
+  End Function
+
+  Function HangupAll() As Boolean
+    Return SendIt(NewCall("HangupAll"), "HangupAll")
+  End Function
+
+  Function HoldAndAnswer() As Boolean
+    ' Puts the active call on hold and answers the waiting one (or resumes the held one).
+    Return SendIt(NewCall("HoldAndAnswer"), "HoldAndAnswer")
+  End Function
+
+  Function ReleaseAndAnswer() As Boolean
+    ' Ends the active call and answers the waiting one.
+    Return SendIt(NewCall("ReleaseAndAnswer"), "ReleaseAndAnswer")
+  End Function
+
+  Function SwapCalls() As Boolean
+    Return SendIt(NewCall("SwapCalls"), "SwapCalls")
+  End Function
+
+  Function CreateMultiparty() As Boolean
+    Return SendIt(NewCall("CreateMultiparty"), "CreateMultiparty")
+  End Function
+
+  Function ActivateAudio() As Boolean
+    ' Asks for the audio connection (e.g. to take a call over from the phone).
+    Dim m As DBusMessage = DBusMessage.NewMethodCall(TelephonyService.kServiceName, Path, TelephonyService.kTransportInterface, "Activate")
+    Return SendIt(m, "Activate audio")
+  End Function
+
+  Function SetSpeakerVolume(volume As Integer) As Boolean
+    Return SetByte("SpeakerVolume", Max(0, Min(15, volume)))
+  End Function
+
+  Function SetMicrophoneVolume(volume As Integer) As Boolean
+    Return SetByte("MicrophoneVolume", Max(0, Min(15, volume)))
+  End Function
+
+  Shared Function CleanNumber(number As String) As String
+    Dim result As String
+    Dim allowed As String = "0123456789+*#ABCDabcd"
+    For i As Integer = 0 To number.Length - 1
+      Dim ch As String = number.Middle(i, 1)
+      If allowed.IndexOf(ch) >= 0 Then result = result + ch.Uppercase
+    Next
+    If result.Length > 40 Then Return ""
+    Return result
+  End Function
+
+  Sub ApplyGatewayProperties(props As DBusValue)
+    If props = Nil Then Return
+    For Each key As String In props.Keys
+      Dim v As DBusValue = props.Lookup(key)
+      Select Case key
+      Case "Address"
+        Address = v.AsString
+      Case "SpeakerVolume"
+        SpeakerVolume = v.AsInteger
+      Case "MicrophoneVolume"
+        MicrophoneVolume = v.AsInteger
+      End Select
+    Next
+  End Sub
+
+  Sub ApplyTransportProperties(props As DBusValue)
+    If props = Nil Then Return
+    For Each key As String In props.Keys
+      Dim v As DBusValue = props.Lookup(key)
+      Select Case key
+      Case "State"
+        TransportState = v.AsString
+      Case "Codec"
+        Codec = v.AsInteger
+      Case "RejectSCO"
+        RejectSCO = v.AsBoolean
+      End Select
+    Next
+  End Sub
+
+  Private Function SetByte(prop As String, value As Integer) As Boolean
+    Dim m As DBusMessage = DBusMessage.NewMethodCall(TelephonyService.kServiceName, Path, "org.freedesktop.DBus.Properties", "Set")
+    m.AppendString(TelephonyService.kGatewayInterface)
+    m.AppendString(prop)
+    m.AppendVariantByte(value)
+    Return SendIt(m, prop)
+  End Function
+
+  Private Function NewCall(method As String) As DBusMessage
+    Return DBusMessage.NewMethodCall(TelephonyService.kServiceName, Path, TelephonyService.kGatewayInterface, method)
+  End Function
+
+  Private Function SendIt(m As DBusMessage, what As String) As Boolean
+    Dim s As TelephonyService = Service
+    If s = Nil Then Return False
+    Return s.SendCommand(m, what)
+  End Function
+
+  Private Function Service() As TelephonyService
+    If mService = Nil Then Return Nil
+    Dim o As Object = mService.Value
+    If o = Nil Then Return Nil
+    Return TelephonyService(o)
+  End Function
+End Class

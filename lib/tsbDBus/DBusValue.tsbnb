@@ -1,0 +1,113 @@
+Class DBusValue
+  ' One value of a D-Bus message, as a tree: basic values carry Value; arrays, structs,
+  ' dict entries and variants carry Children.
+  '   Kind: the D-Bus type code as a character: "s" "o" "g" "b" "y" "n" "q" "i" "u" "x" "t" "d"
+  '         "a" (array), "r" (struct), "e" (dict entry: Children(0) key, Children(1) value),
+  '         "v" (variant: Children(0) is the content)
+
+  Property Kind As String
+  Property Value As Variant
+  Property Children() As DBusValue
+
+  Function IsDict() As Boolean
+    Return Kind = "a" And Children.Count > 0 And Children(0).Kind = "e"
+  End Function
+
+  Function Unwrapped() As DBusValue
+    ' The content of a variant (also nested variants); other values themselves.
+    Dim v As DBusValue = Self
+    While v.Kind = "v" And v.Children.Count > 0
+      v = v.Children(0)
+    Wend
+    Return v
+  End Function
+
+  Function AsString() As String
+    Dim v As DBusValue = Unwrapped
+    If v.Value.IsNull Then Return ""
+    Return v.Value.StringValue
+  End Function
+
+  Function AsInteger() As Integer
+    Dim v As DBusValue = Unwrapped
+    If v.Value.IsNull Then Return 0
+    Return v.Value.IntegerValue
+  End Function
+
+  Function AsBoolean() As Boolean
+    Dim v As DBusValue = Unwrapped
+    If v.Value.IsNull Then Return False
+    Return v.Value.BooleanValue
+  End Function
+
+  Function AsDouble() As Double
+    Dim v As DBusValue = Unwrapped
+    If v.Value.IsNull Then Return 0
+    Return v.Value.DoubleValue
+  End Function
+
+  Function Count() As Integer
+    Return Unwrapped.Children.Count
+  End Function
+
+  Function Item(index As Integer) As DBusValue
+    Dim v As DBusValue = Unwrapped
+    If index < 0 Or index > v.Children.LastIndex Then Return Nil
+    Return v.Children(index)
+  End Function
+
+  Function Lookup(key As String) As DBusValue
+    ' Value for key in a dictionary (a{s…} or a{o…}); Nil if missing. Variants are unwrapped.
+    Dim v As DBusValue = Unwrapped
+    For Each e As DBusValue In v.Children
+      If e.Kind = "e" And e.Children.Count = 2 Then
+        If e.Children(0).AsString = key Then Return e.Children(1).Unwrapped
+      End If
+    Next
+    Return Nil
+  End Function
+
+  Function Keys() As String()
+    Dim result() As String
+    For Each e As DBusValue In Unwrapped.Children
+      If e.Kind = "e" And e.Children.Count = 2 Then result.Add(e.Children(0).AsString)
+    Next
+    Return result
+  End Function
+
+  Function LookupString(key As String, defaultValue As String = "") As String
+    Dim v As DBusValue = Lookup(key)
+    If v = Nil Then Return defaultValue
+    Return v.AsString
+  End Function
+
+  Function ToString() As String
+    ' Readable form for logs.
+    Dim v As DBusValue = Self
+    Select Case v.Kind
+    Case "v"
+      If v.Children.Count = 0 Then Return "<>"
+      Return "<" + v.Children(0).ToString + ">"
+    Case "a"
+      Dim parts() As String
+      For Each c As DBusValue In v.Children
+        parts.Add(c.ToString)
+      Next
+      If v.IsDict Then Return "{" + Join(parts, ", ") + "}"
+      Return "[" + Join(parts, ", ") + "]"
+    Case "e"
+      Return v.Children(0).ToString + ": " + v.Children(1).ToString
+    Case "r"
+      Dim parts() As String
+      For Each c As DBusValue In v.Children
+        parts.Add(c.ToString)
+      Next
+      Return "(" + Join(parts, ", ") + ")"
+    Case "s", "o", "g"
+      Return """" + v.AsString + """"
+    Case Else
+      If v.Value.IsNull Then Return "?"
+      Return v.Value.StringValue
+    End Select
+  End Function
+End Class

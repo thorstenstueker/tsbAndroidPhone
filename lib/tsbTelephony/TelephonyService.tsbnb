@@ -1,0 +1,316 @@
+Class TelephonyService
+  ' Calls of phones connected by Bluetooth, through the telephony service of PipeWire
+  ' (org.pipewire.Telephony on the session bus; PipeWire ≥ 1.4 with WirePlumber).
+  ' The PC acts as hands-free unit (HFP), the phone as audio gateway.
+  ' Events arrive on the main thread.
+
+  Event ServiceAvailabilityChanged(available As Boolean)
+  Event GatewayAdded(gateway As PhoneGateway)
+  Event GatewayChanged(gateway As PhoneGateway)
+  Event GatewayRemoved(gateway As PhoneGateway)
+  Event CallAdded(c As PhoneCall)
+  Event CallChanged(c As PhoneCall)
+  Event CallRemoved(c As PhoneCall)
+  Event CommandFailed(what As String, message As String)
+  Event Log(message As String)
+
+  Const kServiceName As String = "org.pipewire.Telephony"
+  Const kRootPath As String = "/org/pipewire/Telephony"
+  Const kGatewayInterface As String = "org.pipewire.Telephony.AudioGateway1"
+  Const kTransportInterface As String = "org.pipewire.Telephony.AudioGatewayTransport1"
+  Const kCallInterface As String = "org.pipewire.Telephony.Call1"
+
+  Property LastError As String
+
+  Private Property mBus As DBusConnection
+  Private Property mGateways() As PhoneGateway
+  Private Property mCalls() As PhoneCall
+  Private Property mAvailable As Boolean
+
+  Sub Destructor()
+    Close
+  End Sub
+
+  Computed IsAvailable As Boolean
+    Get
+      Return mAvailable
+    End Get
+  End Computed
+
+  Function Gateways() As PhoneGateway()
+    Dim result() As PhoneGateway
+    For Each g As PhoneGateway In mGateways
+      result.Add(g)
+    Next
+    Return result
+  End Function
+
+  Function Calls() As PhoneCall()
+    Dim result() As PhoneCall
+    For Each c As PhoneCall In mCalls
+      result.Add(c)
+    Next
+    Return result
+  End Function
+
+  Function FirstGateway() As PhoneGateway
+    If mGateways.Count = 0 Then Return Nil
+    Return mGateways(0)
+  End Function
+
+  Function FindCall(path As String) As PhoneCall
+    For Each c As PhoneCall In mCalls
+      If c.Path = path Then Return c
+    Next
+    Return Nil
+  End Function
+
+  Function FindGateway(path As String) As PhoneGateway
+    For Each g As PhoneGateway In mGateways
+      If g.Path = path Then Return g
+    Next
+    Return Nil
+  End Function
+
+  Function Open() As Boolean
+    ' Connects to the session bus and reads the current phones and calls.
+    Close
+    LastError = ""
+    mBus = New DBusConnection
+    If Not mBus.Open(False) Then
+      LastError = mBus.LastError
+      mBus = Nil
+      Return False
+    End If
+    AddHandler mBus.SignalReceived, AddressOf OnSignal
+    AddHandler mBus.Disconnected, AddressOf OnDisconnected
+    Call mBus.AddMatch("type='signal',sender='" + kServiceName + "'")
+    Call mBus.AddMatch("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='" + kServiceName + "'")
+    Refresh
+    If Not mAvailable Then LastError = "The PipeWire telephony service (" + kServiceName + ") is not running. It needs PipeWire 1.4 or newer with WirePlumber and the Bluetooth role hfp_hf."
+    Return True
+  End Function
+
+  Sub Close()
+    If mBus <> Nil Then
+      RemoveHandler mBus.SignalReceived, AddressOf OnSignal
+      RemoveHandler mBus.Disconnected, AddressOf OnDisconnected
+      mBus.Close
+      mBus = Nil
+    End If
+    mCalls.RemoveAll
+    mGateways.RemoveAll
+    mAvailable = False
+  End Sub
+
+  Sub Refresh()
+    ' Reads all objects again (also done automatically when the service restarts).
+    If mBus = Nil Then Return
+    Dim wasAvailable As Boolean = mAvailable
+    mAvailable = mBus.NameHasOwner(kServiceName)
+    If mAvailable <> wasAvailable Then RaiseEvent ServiceAvailabilityChanged(mAvailable)
+    If Not mAvailable Then
+      ForgetAll
+      Return
+    End If
+    Dim seen() As String
+    CollectObjects(kRootPath, seen)
+    For Each g As PhoneGateway In Gateways
+      CollectObjects(g.Path, seen)
+    Next
+    ' objects that are gone
+    For Each c As PhoneCall In Calls
+      If seen.IndexOf(c.Path) < 0 Then RemoveCall(c)
+    Next
+    For Each g As PhoneGateway In Gateways
+      If seen.IndexOf(g.Path) < 0 Then RemoveGateway(g)
+    Next
+  End Sub
+
+  Function SendCommand(m As DBusMessage, what As String) As Boolean
+    ' Internal (PhoneCall, PhoneGateway): sends a command; failures come in CommandFailed.
+    If mBus = Nil Then
+      RaiseEvent CommandFailed(what, "not connected")
+      Return False
+    End If
+    Dim p As DBusPendingCall = mBus.Send(m, 30000)
+    If p = Nil Then
+      RaiseEvent CommandFailed(what, mBus.LastError)
+      Return False
+    End If
+    p.Tag = what
+    AddHandler p.Completed, AddressOf OnCommandDone
+    RaiseEvent Log("→ " + what)
+    Return True
+  End Function
+
+  ' ── internals ──
+
+  Private Sub CollectObjects(path As String, seen() As String)
+    Dim objs As DBusValue = mBus.GetManagedObjects(kServiceName, path)
+    If objs = Nil Then Return
+    For Each entry As DBusValue In objs.Children
+      If entry.Kind = "e" And entry.Children.Count = 2 Then
+        Dim p As String = entry.Children(0).AsString
+        If seen.IndexOf(p) < 0 Then seen.Add(p)
+        ApplyObject(p, entry.Children(1))
+      End If
+    Next
+  End Sub
+
+  Private Sub ApplyObject(path As String, ifaces As DBusValue)
+    ' ifaces: a{sa{sv}}
+    Dim gwProps As DBusValue = ifaces.Lookup(kGatewayInterface)
+    Dim trProps As DBusValue = ifaces.Lookup(kTransportInterface)
+    Dim callProps As DBusValue = ifaces.Lookup(kCallInterface)
+    If gwProps <> Nil Or trProps <> Nil Then
+      Dim g As PhoneGateway = FindGateway(path)
+      Dim isNew As Boolean = (g = Nil)
+      If isNew Then g = New PhoneGateway(Self, path)
+      g.ApplyGatewayProperties(gwProps)
+      g.ApplyTransportProperties(trProps)
+      If isNew Then
+        If g.Address <> "" Then g.DeviceName = BluetoothPhones.NameForAddress(g.Address)
+        mGateways.Add(g)
+        RaiseEvent Log("phone connected: " + g.DisplayName + " (" + path + ")")
+        RaiseEvent GatewayAdded(g)
+      Else
+        RaiseEvent GatewayChanged(g)
+      End If
+    End If
+    If callProps <> Nil Then
+      Dim c As PhoneCall = FindCall(path)
+      Dim isNew As Boolean = (c = Nil)
+      If isNew Then
+        c = New PhoneCall(Self, path)
+        c.GatewayPath = ParentPath(path)
+      End If
+      c.ApplyProperties(callProps)
+      If isNew Then
+        mCalls.Add(c)
+        RaiseEvent Log("call " + c.State + ": " + c.DisplayName)
+        RaiseEvent CallAdded(c)
+      Else
+        RaiseEvent CallChanged(c)
+      End If
+    End If
+  End Sub
+
+  Private Sub OnSignal(sender As DBusConnection, s As DBusMessage)
+    If s.Arg(0) = Nil Then Return
+    Select Case s.Member
+    Case "NameOwnerChanged"
+      If s.Interface = "org.freedesktop.DBus" And s.Arg(0).AsString = kServiceName Then
+        RaiseEvent Log("telephony service changed owner")
+        Refresh
+      End If
+    Case "InterfacesAdded"
+      If s.Arg(1) <> Nil Then
+        ApplyObject(s.Arg(0).AsString, s.Arg(1))
+      End If
+    Case "InterfacesRemoved"
+      If s.Arg(1) <> Nil Then
+        HandleRemoved(s.Arg(0).AsString, s.Arg(1))
+      End If
+    Case "PropertiesChanged"
+      If s.Arg(1) <> Nil Then
+        HandleChanged(s.Path, s.Arg(0).AsString, s.Arg(1))
+      End If
+    End Select
+  End Sub
+
+  Private Sub HandleRemoved(path As String, names As DBusValue)
+    For Each n As DBusValue In names.Children
+      Dim iface As String = n.AsString
+      If iface = kCallInterface Then
+        Dim c As PhoneCall = FindCall(path)
+        If c <> Nil Then
+          RemoveCall(c)
+        End If
+      ElseIf iface = kGatewayInterface Then
+        Dim g As PhoneGateway = FindGateway(path)
+        If g <> Nil Then
+          RemoveGateway(g)
+        End If
+      End If
+    Next
+  End Sub
+
+  Private Sub HandleChanged(path As String, iface As String, props As DBusValue)
+    If iface = kCallInterface Then
+      Dim c As PhoneCall = FindCall(path)
+      If c = Nil Then
+        Refresh
+        Return
+      End If
+      Dim before As String = c.State
+      c.ApplyProperties(props)
+      If c.State <> before Then
+        RaiseEvent Log("call " + c.State + ": " + c.DisplayName)
+      End If
+      RaiseEvent CallChanged(c)
+    ElseIf iface = kGatewayInterface Or iface = kTransportInterface Then
+      Dim g As PhoneGateway = FindGateway(path)
+      If g = Nil Then
+        Refresh
+        Return
+      End If
+      If iface = kGatewayInterface Then
+        g.ApplyGatewayProperties(props)
+      Else
+        g.ApplyTransportProperties(props)
+        RaiseEvent Log("audio " + g.TransportState + " " + g.CodecName)
+      End If
+      RaiseEvent GatewayChanged(g)
+    End If
+  End Sub
+
+  Private Sub OnDisconnected(sender As DBusConnection)
+    LastError = "Connection to the session bus lost."
+    ForgetAll
+    mAvailable = False
+    RaiseEvent ServiceAvailabilityChanged(False)
+  End Sub
+
+  Private Sub OnCommandDone(sender As DBusPendingCall, reply As DBusMessage)
+    RemoveHandler sender.Completed, AddressOf OnCommandDone
+    Dim what As String = sender.Tag.StringValue
+    If sender.Succeeded Then
+      RaiseEvent Log("✓ " + what)
+    Else
+      RaiseEvent Log("✗ " + what + ": " + sender.ErrorText)
+      RaiseEvent CommandFailed(what, sender.ErrorText)
+    End If
+  End Sub
+
+  Private Sub RemoveCall(c As PhoneCall)
+    Dim i As Integer = mCalls.IndexOf(c)
+    If i >= 0 Then mCalls.RemoveAt(i)
+    c.SetState("disconnected")
+    RaiseEvent Log("call ended: " + c.DisplayName)
+    RaiseEvent CallRemoved(c)
+  End Sub
+
+  Private Sub RemoveGateway(g As PhoneGateway)
+    For Each c As PhoneCall In Calls
+      If c.GatewayPath = g.Path Then RemoveCall(c)
+    Next
+    Dim i As Integer = mGateways.IndexOf(g)
+    If i >= 0 Then mGateways.RemoveAt(i)
+    RaiseEvent Log("phone disconnected: " + g.DisplayName)
+    RaiseEvent GatewayRemoved(g)
+  End Sub
+
+  Private Sub ForgetAll()
+    For Each g As PhoneGateway In Gateways
+      RemoveGateway(g)
+    Next
+  End Sub
+
+  Private Shared Function ParentPath(path As String) As String
+    Dim parts() As String = path.Split("/")
+    If parts.Count < 2 Then Return path
+    parts.RemoveAt(parts.LastIndex)
+    Return Join(parts, "/")
+  End Function
+End Class

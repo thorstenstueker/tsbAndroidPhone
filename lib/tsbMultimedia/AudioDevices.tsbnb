@@ -1,0 +1,160 @@
+Module AudioDevices
+  ' The sound devices of the system, read from the sound server with its command-line tool
+  ' pactl (part of PulseAudio and of pipewire-pulse setups: package pulseaudio-utils).
+  ' Every call asks the server again; devices come and go (Bluetooth, USB).
+
+  Private Const kPactl As String = "/usr/bin/pactl"
+  Protected Property LastError As String
+
+  Protected Function Outputs() As AudioDeviceInfo()
+    ' All playback devices (sinks).
+    Return Query("sinks", False, True)
+  End Function
+
+  Protected Function Inputs(includeMonitors As Boolean = False) As AudioDeviceInfo()
+    ' All recording devices (sources); monitors of outputs only when asked for.
+    Return Query("sources", True, includeMonitors)
+  End Function
+
+  Protected Function DefaultOutputName() As String
+    Return RunPactl("get-default-sink").Trim
+  End Function
+
+  Protected Function DefaultInputName() As String
+    Return RunPactl("get-default-source").Trim
+  End Function
+
+  Protected Function FindOutput(name As String) As AudioDeviceInfo
+    For Each d As AudioDeviceInfo In Outputs
+      If d.Name = name Then Return d
+    Next
+    Return Nil
+  End Function
+
+  Protected Function FindInput(name As String) As AudioDeviceInfo
+    For Each d As AudioDeviceInfo In Inputs(True)
+      If d.Name = name Then Return d
+    Next
+    Return Nil
+  End Function
+
+  Protected Function BluetoothOutput(address As String) As AudioDeviceInfo
+    ' The output belonging to a Bluetooth device (address with ':' or '_'), or Nil.
+    Dim a As String = address.ReplaceAll("_", ":").Uppercase
+    For Each d As AudioDeviceInfo In Outputs
+      If d.IsBluetooth And d.BluetoothAddress.Uppercase = a Then Return d
+    Next
+    Return Nil
+  End Function
+
+  Protected Function BluetoothInput(address As String) As AudioDeviceInfo
+    Dim a As String = address.ReplaceAll("_", ":").Uppercase
+    For Each d As AudioDeviceInfo In Inputs(False)
+      If d.IsBluetooth And d.BluetoothAddress.Uppercase = a Then Return d
+    Next
+    Return Nil
+  End Function
+
+  Protected Function IsAvailable() As Boolean
+    ' True when pactl exists and the sound server answers.
+    Dim f As New FolderItem(kPactl)
+    If Not f.Exists Then Return False
+    Return RunPactl("info").IndexOf("Server") >= 0
+  End Function
+
+  Private Function RunPactl(args As String) As String
+    ' Only fixed arguments from this module are ever passed here.
+    LastError = ""
+    Dim f As New FolderItem(kPactl)
+    If Not f.Exists Then
+      LastError = kPactl + " not found (install pulseaudio-utils)."
+      Return ""
+    End If
+    Dim sh As New Shell
+    sh.TimeOut = 5000
+    sh.Execute("LC_ALL=C " + kPactl + " " + args + " 2>/dev/null")
+    If sh.ExitCode <> 0 Then
+      LastError = "pactl " + args + " failed (exit code " + Str(sh.ExitCode) + ")."
+      Return ""
+    End If
+    Return sh.Result
+  End Function
+
+  Private Function Query(kind As String, isInput As Boolean, includeMonitors As Boolean) As AudioDeviceInfo()
+    Dim result() As AudioDeviceInfo
+    Dim text As String = RunPactl("-f json list " + kind)
+    If text.Trim = "" Then Return result
+    Dim defaultName As String
+    If isInput Then
+      defaultName = DefaultInputName
+    Else
+      defaultName = DefaultOutputName
+    End If
+    Dim arr As JSONItem
+    Try
+      arr = New JSONItem(text)
+    Catch e As JSONException
+      LastError = "pactl returned no valid JSON: " + e.Message
+      Return result
+    End Try
+    If Not arr.IsArray Then Return result
+    For i As Integer = 0 To arr.Count - 1
+      Dim item As JSONItem = arr.Child(i)
+      If item = Nil Then Continue
+      Dim d As New AudioDeviceInfo
+      d.IsInput = isInput
+      d.Name = JStr(item, "name")
+      d.Description = JStr(item, "description")
+      d.Index = JInt(item, "index")
+      d.State = JStr(item, "state")
+      d.Muted = (JStr(item, "mute") = "true")
+      d.IsDefault = (d.Name = defaultName)
+      ParseSpec(JStr(item, "sample_specification"), d)
+      If item.HasName("volume") Then
+        Dim vol As JSONItem = item.Child("volume")
+        If vol <> Nil And vol.Count > 0 Then
+          Dim first As JSONItem = vol.Child(vol.Name(0))
+          If first <> Nil Then d.VolumePercent = Val(JStr(first, "value_percent").ReplaceAll("%", ""))
+        End If
+      End If
+      If item.HasName("properties") Then
+        Dim props As JSONItem = item.Child("properties")
+        If props <> Nil Then
+          d.Bus = JStr(props, "device.bus")
+          If JStr(props, "device.api") = "bluez5" Then d.Bus = "bluetooth"
+          d.BluetoothAddress = JStr(props, "api.bluez5.address")
+          d.BluetoothProfile = JStr(props, "api.bluez5.profile")
+          d.BluetoothCodec = JStr(props, "api.bluez5.codec")
+          If isInput And (JStr(props, "device.class") = "monitor" Or props.HasName("monitor_of")) Then d.IsMonitor = True
+        End If
+      End If
+      If isInput And d.Name.EndsWith(".monitor") Then d.IsMonitor = True
+      If d.IsMonitor And Not includeMonitors Then Continue
+      result.Add(d)
+    Next
+    Return result
+  End Function
+
+  Private Sub ParseSpec(spec As String, d As AudioDeviceInfo)
+    ' "s16le 2ch 44100Hz"
+    For Each part As String In spec.Split(" ")
+      If part.EndsWith("ch") Then
+        d.Channels = Val(part.Left(part.Length - 2))
+      ElseIf part.EndsWith("Hz") Then
+        d.SampleRate = Val(part.Left(part.Length - 2))
+      End If
+    Next
+  End Sub
+
+  Private Function JStr(item As JSONItem, name As String) As String
+    If item = Nil Or Not item.HasName(name) Then Return ""
+    Dim v As Variant = item.Value(name)
+    If v.IsNull Then Return ""
+    Return v.StringValue
+  End Function
+
+  Private Function JInt(item As JSONItem, name As String) As Integer
+    If item = Nil Or Not item.HasName(name) Then Return 0
+    Return item.Value(name).IntegerValue
+  End Function
+End Module

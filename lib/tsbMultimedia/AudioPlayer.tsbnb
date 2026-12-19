@@ -1,0 +1,138 @@
+Class AudioPlayer
+  ' Plays an AudioBuffer (a WAV file, a ring tone, …) once or in a loop, without blocking.
+
+  Event Finished()
+  Event Error(message As String)
+
+  ' Output device name ("" = default), see AudioDevices.Outputs.
+  Property Device As String
+  Property StreamName As String = "Player"
+  ' "event" suits ring tones and notifications, "music" for music, "phone" for call tones.
+  Property MediaRole As String = "event"
+  ' Repeat until Stop.
+  Property Looping As Boolean
+  Property LastError As String
+
+  Private Property mOut As AudioOutput
+  Private Property mBuf As AudioBuffer
+  Private Property mPos As Integer
+  Private Property mVolume As Double = 1.0
+  Private Property mEnded As Boolean
+
+  Sub Destructor()
+    StopOutput
+  End Sub
+
+  Computed Volume As Double
+    Get
+      Return mVolume
+    End Get
+    Set
+      mVolume = Max(0.0, value)
+      If mOut <> Nil Then mOut.Gain = mVolume
+    End Set
+  End Computed
+
+  Computed IsPlaying As Boolean
+    Get
+      Return mOut <> Nil
+    End Get
+  End Computed
+
+  ' Position in the buffer (of what has been handed to the sound server).
+  Computed PositionMs As Double
+    Get
+      If mBuf = Nil Then Return 0
+      Return mPos * 1000.0 / mBuf.SampleRate
+    End Get
+  End Computed
+
+  Function Play(buf As AudioBuffer) As Boolean
+    ' Starts playing buf (a running playback is stopped first).
+    StopOutput
+    LastError = ""
+    If buf = Nil Or buf.FrameCount = 0 Then Return False
+    mBuf = buf
+    mPos = 0
+    mEnded = False
+    mOut = New AudioOutput(buf.SampleRate, buf.Channels)
+    mOut.Device = Device
+    mOut.StreamName = StreamName
+    mOut.MediaRole = MediaRole
+    mOut.LatencyMs = 100
+    mOut.Gain = mVolume
+    AddHandler mOut.NeedData, AddressOf OnNeedData
+    AddHandler mOut.Drained, AddressOf OnDrained
+    AddHandler mOut.Error, AddressOf OnError
+    If Not mOut.Open Then
+      LastError = mOut.LastError
+      StopOutput
+      Return False
+    End If
+    Feed(AudioBuffer.FramesForMs(200, buf.SampleRate))
+    Return True
+  End Function
+
+  Function PlayFile(f As FolderItem) As Boolean
+    ' Loads a WAV file and plays it.
+    Try
+      Return Play(WaveFile.Load(f))
+    Catch e As RuntimeException
+      LastError = e.Message
+      Return False
+    End Try
+  End Function
+
+  Sub Stop()
+    ' Stops at once (what is still buffered is dropped). Finished is not raised.
+    If mOut <> Nil Then mOut.Flush
+    StopOutput
+  End Sub
+
+  Private Sub Feed(frames As Integer)
+    If mOut = Nil Or mBuf = Nil Or mEnded Then Return
+    Dim want As Integer = Max(frames, AudioBuffer.FramesForMs(50, mBuf.SampleRate))
+    While want > 0
+      Dim left As Integer = mBuf.FrameCount - mPos
+      If left <= 0 Then
+        If Looping Then
+          mPos = 0
+          left = mBuf.FrameCount
+        Else
+          mEnded = True
+          mOut.Drain
+          Return
+        End If
+      End If
+      Dim n As Integer = Min(want, left)
+      mOut.Write(mBuf.Slice(mPos, n))
+      mPos = mPos + n
+      want = want - n
+    Wend
+  End Sub
+
+  Private Sub OnNeedData(sender As AudioOutput, frames As Integer)
+    Feed(frames)
+  End Sub
+
+  Private Sub OnDrained(sender As AudioOutput)
+    StopOutput
+    RaiseEvent Finished
+  End Sub
+
+  Private Sub OnError(sender As AudioOutput, message As String)
+    LastError = message
+    StopOutput
+    RaiseEvent Error(message)
+  End Sub
+
+  Private Sub StopOutput()
+    If mOut = Nil Then Return
+    Dim o As AudioOutput = mOut
+    mOut = Nil
+    RemoveHandler o.NeedData, AddressOf OnNeedData
+    RemoveHandler o.Drained, AddressOf OnDrained
+    RemoveHandler o.Error, AddressOf OnError
+    o.Close
+  End Sub
+End Class

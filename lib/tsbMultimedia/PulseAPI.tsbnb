@@ -1,0 +1,99 @@
+Module PulseAPI
+  ' Thin layer over libpulse (PulseAudio client library; on PipeWire systems served by
+  ' pipewire-pulse). Only the asynchronous API is used, and only by polling: tsbNeoBasic
+  ' cannot hand callbacks to C code, and a blocking native call would stop all threads.
+  ' Part of tsbMultimedia. Used by AudioSystem, AudioOutput and AudioInput.
+
+  Protected Const kLib As String = "libpulse.so.0"
+
+  ' pa_sample_format_t
+  Protected Const SampleS16LE As Int32 = 3
+  ' pa_context_state_t
+  Protected Const ContextUnconnected As Int32 = 0
+  Protected Const ContextReady As Int32 = 4
+  Protected Const ContextFailed As Int32 = 5
+  Protected Const ContextTerminated As Int32 = 6
+  ' pa_stream_state_t
+  Protected Const StreamUnconnected As Int32 = 0
+  Protected Const StreamCreating As Int32 = 1
+  Protected Const StreamReady As Int32 = 2
+  Protected Const StreamFailed As Int32 = 3
+  Protected Const StreamTerminated As Int32 = 4
+  ' pa_operation_state_t
+  Protected Const OperationRunning As Int32 = 0
+  Protected Const OperationDone As Int32 = 1
+  Protected Const OperationCancelled As Int32 = 2
+  ' pa_stream_flags_t
+  Protected Const FlagStartCorked As Int32 = &h1
+  Protected Const FlagAdjustLatency As Int32 = &h2000
+  Protected Const FlagDontInhibitAutoSuspend As Int32 = &h8000
+  ' "let the server choose" for pa_buffer_attr fields
+  Protected Const kDefault As UInt32 = &hFFFFFFFF
+
+  Declare Function pa_mainloop_new Lib "libpulse.so.0" () As Ptr
+  Declare Sub pa_mainloop_free Lib "libpulse.so.0" (m As Ptr)
+  Declare Function pa_mainloop_get_api Lib "libpulse.so.0" (m As Ptr) As Ptr
+  Declare Function pa_mainloop_iterate Lib "libpulse.so.0" (m As Ptr, block As Int32, ByRef retval As Int32) As Int32
+  Declare Function pa_mainloop_prepare Lib "libpulse.so.0" (m As Ptr, timeoutUs As Int32) As Int32
+  Declare Function pa_mainloop_poll Lib "libpulse.so.0" (m As Ptr) As Int32
+  Declare Function pa_mainloop_dispatch Lib "libpulse.so.0" (m As Ptr) As Int32
+
+  Declare Function pa_proplist_new Lib "libpulse.so.0" () As Ptr
+  Declare Function pa_proplist_sets Lib "libpulse.so.0" (p As Ptr, key As CString, value As CString) As Int32
+  Declare Sub pa_proplist_free Lib "libpulse.so.0" (p As Ptr)
+
+  Declare Function pa_context_new_with_proplist Lib "libpulse.so.0" (api As Ptr, name As CString, props As Ptr) As Ptr
+  Declare Function pa_context_connect Lib "libpulse.so.0" (c As Ptr, server As Ptr, flags As Int32, spawnApi As Ptr) As Int32
+  Declare Sub pa_context_disconnect Lib "libpulse.so.0" (c As Ptr)
+  Declare Sub pa_context_unref Lib "libpulse.so.0" (c As Ptr)
+  Declare Function pa_context_get_state Lib "libpulse.so.0" (c As Ptr) As Int32
+  Declare Function pa_context_errno Lib "libpulse.so.0" (c As Ptr) As Int32
+  Declare Function pa_strerror Lib "libpulse.so.0" (err As Int32) As CString
+
+  Declare Function pa_stream_new_with_proplist Lib "libpulse.so.0" (c As Ptr, name As CString, ss As Ptr, map As Ptr, props As Ptr) As Ptr
+  Declare Function pa_stream_connect_playback Lib "libpulse.so.0" (s As Ptr, dev As Ptr, attr As Ptr, flags As Int32, vol As Ptr, sync As Ptr) As Int32
+  Declare Function pa_stream_connect_record Lib "libpulse.so.0" (s As Ptr, dev As Ptr, attr As Ptr, flags As Int32) As Int32
+  Declare Function pa_stream_disconnect Lib "libpulse.so.0" (s As Ptr) As Int32
+  Declare Sub pa_stream_unref Lib "libpulse.so.0" (s As Ptr)
+  Declare Function pa_stream_get_state Lib "libpulse.so.0" (s As Ptr) As Int32
+  Declare Function pa_stream_writable_size Lib "libpulse.so.0" (s As Ptr) As Int64
+  Declare Function pa_stream_write Lib "libpulse.so.0" (s As Ptr, data As Ptr, nbytes As Int64, freeCb As Ptr, offset As Int64, seek As Int32) As Int32
+  Declare Function pa_stream_peek Lib "libpulse.so.0" (s As Ptr, ByRef data As Ptr, ByRef nbytes As Int64) As Int32
+  Declare Function pa_stream_drop Lib "libpulse.so.0" (s As Ptr) As Int32
+  Declare Function pa_stream_cork Lib "libpulse.so.0" (s As Ptr, b As Int32, cb As Ptr, userdata As Ptr) As Ptr
+  Declare Function pa_stream_flush Lib "libpulse.so.0" (s As Ptr, cb As Ptr, userdata As Ptr) As Ptr
+  Declare Function pa_stream_drain Lib "libpulse.so.0" (s As Ptr, cb As Ptr, userdata As Ptr) As Ptr
+  Declare Function pa_stream_get_device_name Lib "libpulse.so.0" (s As Ptr) As CString
+
+  Declare Function pa_operation_get_state Lib "libpulse.so.0" (o As Ptr) As Int32
+  Declare Sub pa_operation_unref Lib "libpulse.so.0" (o As Ptr)
+  Declare Sub pa_operation_cancel Lib "libpulse.so.0" (o As Ptr)
+
+  Protected Function SampleSpec(sampleRate As Integer, channels As Integer) As MemoryBlock
+    ' pa_sample_spec { int32 format; uint32 rate; uint8 channels } = 12 bytes with padding
+    Dim ss As New MemoryBlock(12)
+    ss.Int32Value(0) = SampleS16LE
+    ss.UInt32Value(4) = sampleRate
+    ss.UInt8Value(8) = channels
+    Return ss
+  End Function
+
+  Protected Function BufferAttr(maxLength As UInt32, tLength As UInt32, preBuf As UInt32, minReq As UInt32, fragSize As UInt32) As MemoryBlock
+    ' pa_buffer_attr { uint32 maxlength, tlength, prebuf, minreq, fragsize }
+    Dim a As New MemoryBlock(20)
+    a.UInt32Value(0) = maxLength
+    a.UInt32Value(4) = tLength
+    a.UInt32Value(8) = preBuf
+    a.UInt32Value(12) = minReq
+    a.UInt32Value(16) = fragSize
+    Return a
+  End Function
+
+  Protected Sub ReleaseOperation(op As Ptr)
+    If op <> Nil Then pa_operation_unref(op)
+  End Sub
+
+  Protected Function ErrorText(code As Int32) As String
+    Return pa_strerror(code)
+  End Function
+End Module

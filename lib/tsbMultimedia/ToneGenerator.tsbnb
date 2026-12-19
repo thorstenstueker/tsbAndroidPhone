@@ -1,0 +1,204 @@
+Module ToneGenerator
+  ' Synthesised sounds: sine and dual tones, DTMF digits, ring tones and the usual call
+  ' progress tones. All results are AudioBuffers (mono unless noted) that can be played
+  ' with AudioPlayer, mixed, or written with WaveFile.
+
+  Enum RingStyle
+    ' A soft rising three-note chime, repeated (desktop friendly).
+    Chime
+    ' Classic telephone bell imitation: fast alternation of two tones.
+    Classic
+    ' Electronic double beep.
+    Digital
+    ' Calm marimba-like melody.
+    Melody
+  End Enum
+
+  Enum CallTone
+    ' Ringback heard by the caller, Europe (ETSI, 425 Hz 1 s on, 4 s off).
+    RingbackEurope
+    ' Ringback, North America (440+480 Hz 2 s on, 4 s off).
+    RingbackUS
+    ' Busy, Europe (425 Hz 480 ms on/off).
+    BusyEurope
+    ' Busy, North America (480+620 Hz 500 ms on/off).
+    BusyUS
+    ' Call waiting beep (425 Hz, 200 ms on, 200 ms off, 200 ms on).
+    CallWaiting
+    ' Dial tone, Europe (continuous 425 Hz, one second for looping).
+    DialEurope
+    ' Short confirmation beep.
+    Confirm
+    ' Two descending beeps: call ended.
+    Hangup
+  End Enum
+
+  Private Const kTwoPi As Double = 6.28318530717959
+
+  Protected Function Silence(durationMs As Double, sampleRate As Integer = 48000) As AudioBuffer
+    Return New AudioBuffer(sampleRate, 1, AudioBuffer.FramesForMs(durationMs, sampleRate))
+  End Function
+
+  Protected Function Sine(frequency As Double, durationMs As Double, sampleRate As Integer = 48000, amplitude As Double = 0.5) As AudioBuffer
+    ' A sine tone with 5 ms fades (no clicks). amplitude 0.0 … 1.0.
+    Return DualTone(frequency, 0, durationMs, sampleRate, amplitude)
+  End Function
+
+  Protected Function DualTone(f1 As Double, f2 As Double, durationMs As Double, sampleRate As Integer = 48000, amplitude As Double = 0.5) As AudioBuffer
+    ' Sum of two sine tones (f2 = 0: single tone), each with half of amplitude.
+    Dim frames As Integer = AudioBuffer.FramesForMs(durationMs, sampleRate)
+    Dim b As New AudioBuffer(sampleRate, 1, frames)
+    Dim a As Double = Max(0.0, Min(1.0, amplitude)) * 32767
+    Dim w1 As Double = kTwoPi * f1 / sampleRate
+    Dim w2 As Double = kTwoPi * f2 / sampleRate
+    Dim d As MemoryBlock = b.Data
+    For i As Integer = 0 To frames - 1
+      Dim v As Double
+      If f2 > 0 Then
+        v = 0.5 * (Sin(w1 * i) + Sin(w2 * i))
+      Else
+        v = Sin(w1 * i)
+      End If
+      d.Int16Value(i * 2) = AudioBuffer.Clip16(v * a)
+    Next
+    b.FadeIn(Min(5.0, durationMs / 4))
+    b.FadeOut(Min(5.0, durationMs / 4))
+    Return b
+  End Function
+
+  Protected Function Note(frequency As Double, durationMs As Double, sampleRate As Integer = 48000, amplitude As Double = 0.5) As AudioBuffer
+    ' A plucked/struck note: fast attack, exponential decay, a little second harmonic.
+    Dim frames As Integer = AudioBuffer.FramesForMs(durationMs, sampleRate)
+    Dim b As New AudioBuffer(sampleRate, 1, frames)
+    Dim a As Double = Max(0.0, Min(1.0, amplitude)) * 32767
+    Dim w As Double = kTwoPi * frequency / sampleRate
+    Dim attack As Integer = Max(1, AudioBuffer.FramesForMs(4, sampleRate))
+    Dim tau As Double = frames / 4.0
+    Dim d As MemoryBlock = b.Data
+    For i As Integer = 0 To frames - 1
+      Dim env As Double = Exp(-i / tau)
+      If i < attack Then env = env * i / attack
+      Dim v As Double = 0.8 * Sin(w * i) + 0.2 * Sin(2 * w * i)
+      d.Int16Value(i * 2) = AudioBuffer.Clip16(v * env * a)
+    Next
+    b.FadeOut(Min(5.0, durationMs / 4))
+    Return b
+  End Function
+
+  Protected Function DtmfFrequencies(digit As String, ByRef low As Double, ByRef high As Double) As Boolean
+    ' The two frequencies of a DTMF key (0-9, *, #, A-D). False for other characters.
+    Dim keys As String = "123A456B789C*0#D"
+    Dim k As Integer = keys.IndexOf(digit.Uppercase)
+    If digit.Length <> 1 Or k < 0 Then Return False
+    Dim rows() As Double = Array(697.0, 770.0, 852.0, 941.0)
+    Dim cols() As Double = Array(1209.0, 1336.0, 1477.0, 1633.0)
+    low = rows(k \ 4)
+    high = cols(k Mod 4)
+    Return True
+  End Function
+
+  Protected Function Dtmf(digit As String, durationMs As Double = 120, sampleRate As Integer = 48000, amplitude As Double = 0.4) As AudioBuffer
+    ' Tone of one DTMF key; an unknown key gives silence of the same length.
+    Dim lo, hi As Double
+    If Not DtmfFrequencies(digit, lo, hi) Then Return Silence(durationMs, sampleRate)
+    Return DualTone(lo, hi, durationMs, sampleRate, amplitude)
+  End Function
+
+  Protected Function DtmfSequence(digits As String, toneMs As Double = 100, gapMs As Double = 70, sampleRate As Integer = 48000) As AudioBuffer
+    ' Tones for a whole number; characters that are no keys (spaces, '-', '+') are skipped,
+    ' ',' inserts a pause of 500 ms.
+    Dim b As New AudioBuffer(sampleRate, 1, 0)
+    For i As Integer = 0 To digits.Length - 1
+      Dim ch As String = digits.Middle(i, 1)
+      Dim lo, hi As Double
+      If ch = "," Then
+        b.AppendSilence(500)
+      ElseIf DtmfFrequencies(ch, lo, hi) Then
+        b.Append(DualTone(lo, hi, toneMs, sampleRate, 0.4))
+        b.AppendSilence(gapMs)
+      End If
+    Next
+    Return b
+  End Function
+
+  Protected Function RingTone(style As RingStyle = RingStyle.Chime, sampleRate As Integer = 48000) As AudioBuffer
+    ' One cycle of a ring tone including its pause, made for AudioPlayer.Looping.
+    Dim b As New AudioBuffer(sampleRate, 1, 0)
+    Select Case style
+    Case RingStyle.Classic
+      For burst As Integer = 1 To 2
+        For i As Integer = 1 To 20
+          b.Append(Sine(1000, 25, sampleRate, 0.45))
+          b.Append(Sine(1250, 25, sampleRate, 0.45))
+        Next
+        b.AppendSilence(400)
+      Next
+      b.AppendSilence(1800)
+    Case RingStyle.Digital
+      For i As Integer = 1 To 2
+        b.Append(DualTone(1400, 2100, 120, sampleRate, 0.45))
+        b.AppendSilence(80)
+        b.Append(DualTone(1400, 2100, 120, sampleRate, 0.45))
+        b.AppendSilence(500)
+      Next
+      b.AppendSilence(1200)
+    Case RingStyle.Melody
+      Dim notes() As Double = Array(659.25, 783.99, 987.77, 880.0, 783.99, 659.25, 587.33, 659.25)
+      Dim lens() As Double = Array(250.0, 250.0, 250.0, 250.0, 250.0, 250.0, 250.0, 600.0)
+      Dim mix As New AudioBuffer(sampleRate, 1, 0)
+      Dim posMs As Double
+      For i As Integer = 0 To notes.LastIndex
+        mix.MixIn(Note(notes(i), lens(i) * 2.2, sampleRate, 0.5), 1.0, AudioBuffer.FramesForMs(posMs, sampleRate))
+        posMs = posMs + lens(i)
+      Next
+      b.Append(mix)
+      b.AppendSilence(1500)
+    Case Else
+      ' Chime: C6 – E6 – G6, overlapping struck notes
+      Dim mix As New AudioBuffer(sampleRate, 1, 0)
+      mix.MixIn(Note(1046.5, 900, sampleRate, 0.45), 1.0, 0)
+      mix.MixIn(Note(1318.5, 900, sampleRate, 0.45), 1.0, AudioBuffer.FramesForMs(180, sampleRate))
+      mix.MixIn(Note(1568.0, 1200, sampleRate, 0.45), 1.0, AudioBuffer.FramesForMs(360, sampleRate))
+      b.Append(mix)
+      b.AppendSilence(1600)
+    End Select
+    Return b
+  End Function
+
+  Protected Function Progress(tone As CallTone, sampleRate As Integer = 48000) As AudioBuffer
+    ' One cycle of a call progress tone (loop it for the continuous tones).
+    Dim b As New AudioBuffer(sampleRate, 1, 0)
+    Select Case tone
+    Case CallTone.RingbackEurope
+      b.Append(Sine(425, 1000, sampleRate, 0.3))
+      b.AppendSilence(4000)
+    Case CallTone.RingbackUS
+      b.Append(DualTone(440, 480, 2000, sampleRate, 0.3))
+      b.AppendSilence(4000)
+    Case CallTone.BusyEurope
+      b.Append(Sine(425, 480, sampleRate, 0.3))
+      b.AppendSilence(480)
+    Case CallTone.BusyUS
+      b.Append(DualTone(480, 620, 500, sampleRate, 0.3))
+      b.AppendSilence(500)
+    Case CallTone.CallWaiting
+      b.Append(Sine(425, 200, sampleRate, 0.3))
+      b.AppendSilence(200)
+      b.Append(Sine(425, 200, sampleRate, 0.3))
+    Case CallTone.DialEurope
+      ' 425 whole periods in 1 s and no fades: loops without a gap
+      b = Silence(1000, sampleRate)
+      Dim d As MemoryBlock = b.Data
+      For i As Integer = 0 To b.FrameCount - 1
+        d.Int16Value(i * 2) = AudioBuffer.Clip16(Sin(kTwoPi * 425 * i / sampleRate) * 0.3 * 32767)
+      Next
+    Case CallTone.Confirm
+      b = Sine(880, 120, sampleRate, 0.3)
+    Case CallTone.Hangup
+      b.Append(Sine(660, 150, sampleRate, 0.3))
+      b.AppendSilence(60)
+      b.Append(Sine(440, 220, sampleRate, 0.3))
+    End Select
+    Return b
+  End Function
+End Module

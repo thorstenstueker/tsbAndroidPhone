@@ -1,0 +1,6 @@
+Class AudioPumpTimer Inherits Timer
+  ' Drives the PulseAudio main loop and all open streams (see AudioSystem.Pump).
+  Handles Sub Action()
+    AudioSystem.Pump
+  End Sub
+End Class

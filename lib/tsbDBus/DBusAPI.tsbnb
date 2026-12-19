@@ -1,0 +1,84 @@
+Module DBusAPI
+  ' Declares into libdbus-1 (the reference D-Bus library). Used only by polling: no
+  ' callbacks, no blocking waits longer than a few ms. Part of tsbDBus.
+
+  Protected Const BusSession As Int32 = 0
+  Protected Const BusSystem As Int32 = 1
+  Protected Const MessageMethodCall As Int32 = 1
+  Protected Const MessageMethodReturn As Int32 = 2
+  Protected Const MessageError As Int32 = 3
+  Protected Const MessageSignal As Int32 = 4
+  ' sizes with room to spare (x86_64: DBusError 32, DBusMessageIter 72 bytes)
+  Protected Const kErrorSize As Integer = 64
+  Protected Const kIterSize As Integer = 128
+
+  Declare Sub dbus_error_init Lib "libdbus-1.so.3" (err As Ptr)
+  Declare Sub dbus_error_free Lib "libdbus-1.so.3" (err As Ptr)
+  Declare Function dbus_error_is_set Lib "libdbus-1.so.3" (err As Ptr) As UInt32
+
+  Declare Function dbus_bus_get_private Lib "libdbus-1.so.3" (bus As Int32, err As Ptr) As Ptr
+  Declare Sub dbus_bus_add_match Lib "libdbus-1.so.3" (conn As Ptr, rule As CString, err As Ptr)
+  Declare Sub dbus_bus_remove_match Lib "libdbus-1.so.3" (conn As Ptr, rule As CString, err As Ptr)
+  Declare Function dbus_bus_get_unique_name Lib "libdbus-1.so.3" (conn As Ptr) As CString
+  Declare Sub dbus_connection_set_exit_on_disconnect Lib "libdbus-1.so.3" (conn As Ptr, flag As UInt32)
+  Declare Sub dbus_connection_close Lib "libdbus-1.so.3" (conn As Ptr)
+  Declare Sub dbus_connection_unref Lib "libdbus-1.so.3" (conn As Ptr)
+  Declare Function dbus_connection_get_is_connected Lib "libdbus-1.so.3" (conn As Ptr) As UInt32
+  Declare Function dbus_connection_read_write Lib "libdbus-1.so.3" (conn As Ptr, timeoutMs As Int32) As UInt32
+  Declare Function dbus_connection_pop_message Lib "libdbus-1.so.3" (conn As Ptr) As Ptr
+  Declare Function dbus_connection_send Lib "libdbus-1.so.3" (conn As Ptr, msg As Ptr, ByRef serial As UInt32) As UInt32
+  Declare Sub dbus_connection_flush Lib "libdbus-1.so.3" (conn As Ptr)
+
+  Declare Function dbus_message_new_method_call Lib "libdbus-1.so.3" (dest As Ptr, path As CString, iface As Ptr, method As CString) As Ptr
+  Declare Sub dbus_message_unref Lib "libdbus-1.so.3" (msg As Ptr)
+  Declare Function dbus_message_get_type Lib "libdbus-1.so.3" (msg As Ptr) As Int32
+  Declare Function dbus_message_get_path Lib "libdbus-1.so.3" (msg As Ptr) As CString
+  Declare Function dbus_message_get_interface Lib "libdbus-1.so.3" (msg As Ptr) As CString
+  Declare Function dbus_message_get_member Lib "libdbus-1.so.3" (msg As Ptr) As CString
+  Declare Function dbus_message_get_sender Lib "libdbus-1.so.3" (msg As Ptr) As CString
+  Declare Function dbus_message_get_error_name Lib "libdbus-1.so.3" (msg As Ptr) As CString
+  Declare Function dbus_message_get_signature Lib "libdbus-1.so.3" (msg As Ptr) As CString
+  Declare Function dbus_message_get_reply_serial Lib "libdbus-1.so.3" (msg As Ptr) As UInt32
+  Declare Sub dbus_message_set_no_reply Lib "libdbus-1.so.3" (msg As Ptr, flag As UInt32)
+
+  Declare Function dbus_message_iter_init Lib "libdbus-1.so.3" (msg As Ptr, iter As Ptr) As UInt32
+  Declare Function dbus_message_iter_get_arg_type Lib "libdbus-1.so.3" (iter As Ptr) As Int32
+  Declare Function dbus_message_iter_get_element_type Lib "libdbus-1.so.3" (iter As Ptr) As Int32
+  Declare Sub dbus_message_iter_get_basic Lib "libdbus-1.so.3" (iter As Ptr, value As Ptr)
+  Declare Sub dbus_message_iter_recurse Lib "libdbus-1.so.3" (iter As Ptr, sub As Ptr)
+  Declare Function dbus_message_iter_next Lib "libdbus-1.so.3" (iter As Ptr) As UInt32
+  Declare Function dbus_message_iter_get_signature Lib "libdbus-1.so.3" (iter As Ptr) As Ptr
+  Declare Sub dbus_free Lib "libdbus-1.so.3" (p As Ptr)
+  Declare Sub dbus_message_iter_init_append Lib "libdbus-1.so.3" (msg As Ptr, iter As Ptr)
+  Declare Function dbus_message_iter_append_basic Lib "libdbus-1.so.3" (iter As Ptr, type As Int32, value As Ptr) As UInt32
+  Declare Function dbus_message_iter_open_container Lib "libdbus-1.so.3" (iter As Ptr, type As Int32, signature As Ptr, sub As Ptr) As UInt32
+  Declare Function dbus_message_iter_close_container Lib "libdbus-1.so.3" (iter As Ptr, sub As Ptr) As UInt32
+
+  Protected Function NewError() As MemoryBlock
+    Dim e As New MemoryBlock(kErrorSize)
+    dbus_error_init(e)
+    Return e
+  End Function
+
+  Protected Function TakeError(e As MemoryBlock) As String
+    ' Message of a set DBusError ("" if none); frees it.
+    If dbus_error_is_set(e) = 0 Then Return ""
+    Dim name As String
+    Dim msg As String
+    Dim pn As Ptr = e.Ptr(0)
+    Dim pm As Ptr = e.Ptr(8)
+    If pn <> Nil Then name = pn.CString(0)
+    If pm <> Nil Then msg = pm.CString(0)
+    dbus_error_free(e)
+    If msg = "" Then Return name
+    Return name + ": " + msg
+  End Function
+
+  Protected Function CStr(s As String) As MemoryBlock
+    ' NUL-terminated copy that stays valid while the block lives.
+    Dim n As Integer = LenB(s)
+    Dim mb As New MemoryBlock(n + 1)
+    If n > 0 Then mb.StringValue(0, n) = s
+    Return mb
+  End Function
+End Module

@@ -1,0 +1,152 @@
+Class IconButton Inherits Canvas
+  ' A push button with an icon and a caption, drawn by itself (the toolkit's buttons in the
+  ' runtime show no icons on Linux yet). Style: 0 normal, 1 green (call), 2 red (hang up).
+
+  Event Action()
+
+  Property Icon As Picture
+  Property Bold As Boolean
+  Property Style As Integer
+  Private Property mCaption As String
+  Private Property mHover As Boolean
+  Private Property mPressed As Boolean
+  Private Property mActive As Boolean = True
+
+  Computed Caption As String
+    Get
+      Return mCaption
+    End Get
+    Set
+      If value <> mCaption Then
+        mCaption = value
+        Invalidate
+      End If
+    End Set
+  End Computed
+
+  ' Use this instead of Enabled: it also repaints the button.
+  Computed Active As Boolean
+    Get
+      Return mActive
+    End Get
+    Set
+      If value <> mActive Then
+        mActive = value
+        mPressed = False
+        Invalidate
+      End If
+    End Set
+  End Computed
+
+  Sub Push()
+    If mActive Then RaiseEvent Action
+  End Sub
+
+  Handles Sub Paint(g As Graphics, areas() As Rect)
+    Dim dark As Boolean = App.IsDarkMode
+    Dim fill, border, text As Color
+    Select Case Style
+    Case 1
+      fill = &c1E9E50
+      border = &c16793D
+      text = &cFFFFFF
+    Case 2
+      fill = &cD93025
+      border = &cA82419
+      text = &cFFFFFF
+    Case Else
+      If dark Then
+        fill = &c3A3A3C
+        border = &c5A5A5E
+        text = &cF0F0F0
+      Else
+        fill = &cF6F5F4
+        border = &cC0BFBC
+        text = &c2E3436
+      End If
+    End Select
+    If mActive And mPressed Then
+      fill = Shade(fill, -0.18)
+    ElseIf mActive And mHover Then
+      fill = Shade(fill, -0.07)
+    End If
+    If Not mActive And Style <> 0 Then
+      If dark Then
+        fill = &c3A3A3C
+        border = &c5A5A5E
+      Else
+        fill = &cF6F5F4
+        border = &cC0BFBC
+      End If
+      text = &c9A9996
+    ElseIf Not mActive Then
+      text = &c9A9996
+    End If
+    g.DrawingColor = fill
+    g.FillRoundRectangle(0.5, 0.5, g.Width - 1, g.Height - 1, 10)
+    g.DrawingColor = border
+    g.DrawRoundRectangle(0.5, 0.5, g.Width - 1, g.Height - 1, 10)
+    g.FontSize = 0
+    g.Bold = Bold
+    Dim iconSize As Integer = Min(24, g.Height - 10)
+    Dim tw As Double = g.TextWidth(mCaption)
+    Dim gap As Integer = 0
+    If Icon <> Nil And mCaption <> "" Then gap = 8
+    Dim iw As Integer = 0
+    If Icon <> Nil Then iw = iconSize
+    Dim x As Double = (g.Width - (iw + gap + tw)) / 2
+    If Icon <> Nil Then
+      If Not mActive Then g.Transparency = 60
+      Dim pic As Picture = Icon
+      If Style <> 0 And mActive Then pic = WhiteVersion(Icon)
+      g.DrawPicture(pic, x, (g.Height - iconSize) / 2, iconSize, iconSize, 0, 0, Icon.Width, Icon.Height)
+      g.Transparency = 0
+    End If
+    g.DrawingColor = text
+    g.DrawText(mCaption, x + iw + gap, (g.Height - g.TextHeight) / 2 + g.TextAscent)
+  End Sub
+
+  Handles Function MouseDown(x As Integer, y As Integer) As Boolean
+    If Not mActive Then Return False
+    mPressed = True
+    Invalidate
+    Return True
+  End Function
+
+  Handles Sub MouseUp(x As Integer, y As Integer)
+    Dim wasPressed As Boolean = mPressed
+    mPressed = False
+    Invalidate
+    If wasPressed And mActive And x >= 0 And y >= 0 And x < Width And y < Height Then RaiseEvent Action
+  End Sub
+
+  Handles Sub MouseEnter()
+    mHover = True
+    Invalidate
+  End Sub
+
+  Handles Sub MouseExit()
+    mHover = False
+    mPressed = False
+    Invalidate
+  End Sub
+
+  Private Shared Function Shade(c As Color, amount As Double) As Color
+    Dim f As Double = 1 + amount
+    Return RGB(Max(0, Min(255, c.Red * f)), Max(0, Min(255, c.Green * f)), Max(0, Min(255, c.Blue * f)))
+  End Function
+
+  Private Shared Function WhiteVersion(p As Picture) As Picture
+    ' The icon in white (its alpha kept), for the coloured buttons.
+    Dim w As New Picture(p.Width, p.Height)
+    Dim g As Graphics = w.Graphics
+    g.DrawPicture(p, 0, 0)
+    For y As Integer = 0 To p.Height - 1
+      For x As Integer = 0 To p.Width - 1
+        Dim c As Color = g.Pixel(x, y)
+        g.Pixel(x, y) = RGB(255, 255, 255, c.Alpha)
+      Next
+    Next
+    Return w
+  End Function
+End Class

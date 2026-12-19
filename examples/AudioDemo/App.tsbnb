@@ -1,0 +1,127 @@
+Class App Inherits ConsoleApplication
+  ' Demo of tsbMultimedia from the command line.
+  '   audiodemo devices                     list sound devices
+  '   audiodemo ring [chime|classic|digital|melody]   play a ring tone (3 cycles)
+  '   audiodemo dtmf 0123456789*#           play DTMF tones
+  '   audiodemo record <seconds> <file.wav> record from the default input
+  '   audiodemo play <file.wav>             play a WAV file
+  '   audiodemo loopback <seconds> [input] [output]   microphone → speaker (headphones!)
+
+  Property Done As Boolean
+
+  Handles Function Run(args() As String) As Integer
+    AudioSystem.ApplicationName = "tsbMultimedia Demo"
+    Dim a() As String
+    For i As Integer = 1 To args.LastIndex
+      a.Add(args(i))
+    Next
+    If a.Count = 0 Then
+      Print "commands: devices | ring [style] | dtmf <digits> | record <s> <file> | play <file> | loopback <s> [in] [out]"
+      Return 0
+    End If
+    Select Case a(0)
+    Case "devices"
+      Print "Outputs:"
+      For Each d As AudioDeviceInfo In AudioDevices.Outputs
+        Print "  " + d.ToString
+      Next
+      Print "Inputs:"
+      For Each d As AudioDeviceInfo In AudioDevices.Inputs
+        Print "  " + d.ToString
+      Next
+    Case "ring"
+      Dim style As ToneGenerator.RingStyle = ToneGenerator.RingStyle.Chime
+      If a.Count > 1 Then
+        Select Case a(1)
+        Case "classic"
+          style = ToneGenerator.RingStyle.Classic
+        Case "digital"
+          style = ToneGenerator.RingStyle.Digital
+        Case "melody"
+          style = ToneGenerator.RingStyle.Melody
+        End Select
+      End If
+      Dim cycle As AudioBuffer = ToneGenerator.RingTone(style)
+      Dim three As AudioBuffer = cycle.Clone
+      three.Append(cycle)
+      three.Append(cycle)
+      Return PlayAndWait(three)
+    Case "dtmf"
+      If a.Count < 2 Then Return 2
+      Return PlayAndWait(ToneGenerator.DtmfSequence(a(1)))
+    Case "play"
+      If a.Count < 2 Then Return 2
+      Try
+        Return PlayAndWait(WaveFile.Load(New FolderItem(a(1))))
+      Catch e As RuntimeException
+        Print "cannot read: " + e.Message
+        Return 1
+      End Try
+    Case "record"
+      If a.Count < 3 Then Return 2
+      Dim r As New AudioRecorder
+      r.MaxDurationMs = Val(a(1)) * 1000
+      AddHandler r.Stopped, AddressOf OnStopped
+      If Not r.Start Then
+        Print "error: " + r.LastError
+        Return 1
+      End If
+      Print "recording …"
+      While Not Done
+        App.DoEvents(50)
+        Print "  level " + Format(AudioBuffer.ToDecibel(r.Level), "0") + " dBFS"
+      Wend
+      WaveFile.Save(r.Recording, New FolderItem(a(2)))
+      Print "saved " + Format(r.Recording.DurationMs / 1000, "0.0") + " s"
+    Case "loopback"
+      If a.Count < 2 Then Return 2
+      Dim br As New AudioBridge
+      br.SampleRate = 48000
+      br.StreamName = "Loopback"
+      br.MediaRole = ""
+      If a.Count > 2 Then br.InputDevice = a(2)
+      If a.Count > 3 Then br.OutputDevice = a(3)
+      If Not br.Start Then
+        Print "error: " + br.LastError
+        Return 1
+      End If
+      Dim t0 As Double = System.Microseconds
+      While System.Microseconds - t0 < Val(a(1)) * 1000000.0
+        App.DoEvents(100)
+        Print "  level " + Format(AudioBuffer.ToDecibel(br.Level), "0") + " dBFS"
+      Wend
+      br.Stop
+    Case Else
+      Print "unknown command " + a(0)
+      Return 2
+    End Select
+    Return 0
+  End Function
+
+  Function PlayAndWait(buf As AudioBuffer) As Integer
+    Dim p As New AudioPlayer
+    AddHandler p.Finished, AddressOf OnFinished
+    AddHandler p.Error, AddressOf OnError
+    If Not p.Play(buf) Then
+      Print "error: " + p.LastError
+      Return 1
+    End If
+    While Not Done
+      App.DoEvents(10)
+    Wend
+    Return 0
+  End Function
+
+  Sub OnFinished(sender As AudioPlayer)
+    Done = True
+  End Sub
+
+  Sub OnError(sender As AudioPlayer, message As String)
+    Print "error: " + message
+    Done = True
+  End Sub
+
+  Sub OnStopped(sender As AudioRecorder)
+    Done = True
+  End Sub
+End Class

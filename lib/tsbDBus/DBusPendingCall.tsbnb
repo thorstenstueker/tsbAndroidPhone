@@ -1,0 +1,44 @@
+Class DBusPendingCall
+  ' A method call that is waiting for its reply (from DBusConnection.Send).
+  ' Completed is raised on the main thread with the reply, or with Nil after the timeout.
+
+  Event Completed(reply As DBusMessage)
+
+  Property Serial As UInt32
+  Property Deadline As Double
+  ' Free for the caller (e.g. what the call was about).
+  Property Tag As Variant
+  Property Description As String
+  Private Property mReply As DBusMessage
+  Private Property mDone As Boolean
+
+  Computed IsDone As Boolean
+    Get
+      Return mDone
+    End Get
+  End Computed
+
+  Computed Reply As DBusMessage
+    Get
+      Return mReply
+    End Get
+  End Computed
+
+  Function Succeeded() As Boolean
+    Return mDone And mReply <> Nil And Not mReply.IsError
+  End Function
+
+  Function ErrorText() As String
+    If Not mDone Then Return "still waiting"
+    If mReply = Nil Then Return "no answer (timeout)"
+    Return mReply.ErrorText
+  End Function
+
+  Sub Complete(reply As DBusMessage)
+    ' Internal: called by DBusConnection.
+    If mDone Then Return
+    mDone = True
+    mReply = reply
+    RaiseEvent Completed(reply)
+  End Sub
+End Class

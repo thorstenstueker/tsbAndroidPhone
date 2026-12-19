@@ -1,0 +1,174 @@
+Module WaveFile
+  ' Reading and writing WAV files (RIFF/WAVE).
+  ' Reads: PCM 8, 16, 24 and 32 bit, IEEE float 32 and 64 bit, A-law, µ-law,
+  ' WAVE_FORMAT_EXTENSIBLE with these sub formats, any channel count up to 8.
+  ' Writes: PCM 16 bit (the format of AudioBuffer).
+
+  Private Const kFormatPCM As Integer = 1
+  Private Const kFormatFloat As Integer = 3
+  Private Const kFormatALaw As Integer = 6
+  Private Const kFormatMuLaw As Integer = 7
+  Private Const kFormatExtensible As Integer = &hFFFE
+  ' Refuse files that would need more memory than this (in bytes of sample data).
+  Protected Const kMaxDataBytes As Integer = 1073741824
+
+  Protected Function Load(f As FolderItem) As AudioBuffer
+    ' Reads a WAV file. Raises IOException (file) or UnsupportedFormatException (content).
+    If f = Nil Or Not f.Exists Or f.IsFolder Then Raise New IOException("WaveFile.Load: file not found")
+    If f.Length > kMaxDataBytes + 1048576 Then Raise New UnsupportedFormatException("WaveFile.Load: file too large")
+    Dim bs As BinaryStream = BinaryStream.Open(f, False)
+    Dim raw As String = bs.Read(f.Length)
+    bs.Close
+    Dim mb As MemoryBlock = raw
+    Return Decode(mb)
+  End Function
+
+  Protected Sub Save(buf As AudioBuffer, f As FolderItem)
+    ' Writes buf as 16-bit PCM WAV; an existing file is replaced.
+    If buf = Nil Then Raise New NilObjectException("WaveFile.Save: no buffer")
+    Dim bs As BinaryStream = BinaryStream.Create(f, True)
+    bs.Write(Encode(buf))
+    bs.Close
+  End Sub
+
+  Protected Function Encode(buf As AudioBuffer) As MemoryBlock
+    ' The complete WAV file for buf, as bytes.
+    Dim dataBytes As Integer = buf.Data.Size
+    Dim mb As New MemoryBlock(44 + dataBytes)
+    mb.LittleEndian = True
+    mb.StringValue(0, 4) = "RIFF"
+    mb.UInt32Value(4) = 36 + dataBytes
+    mb.StringValue(8, 4) = "WAVE"
+    mb.StringValue(12, 4) = "fmt "
+    mb.UInt32Value(16) = 16
+    mb.UInt16Value(20) = kFormatPCM
+    mb.UInt16Value(22) = buf.Channels
+    mb.UInt32Value(24) = buf.SampleRate
+    mb.UInt32Value(28) = buf.SampleRate * buf.Channels * 2
+    mb.UInt16Value(32) = buf.Channels * 2
+    mb.UInt16Value(34) = 16
+    mb.StringValue(36, 4) = "data"
+    mb.UInt32Value(40) = dataBytes
+    If dataBytes > 0 Then mb.StringValue(44, dataBytes) = buf.Data.StringValue(0, dataBytes)
+    Return mb
+  End Function
+
+  Protected Function Decode(mb As MemoryBlock) As AudioBuffer
+    ' Parses a WAV file held in memory.
+    If mb = Nil Or mb.Size < 12 Then Raise New UnsupportedFormatException("WAV: file too short")
+    mb.LittleEndian = True
+    If mb.StringValue(0, 4) <> "RIFF" Or mb.StringValue(8, 4) <> "WAVE" Then Raise New UnsupportedFormatException("WAV: not a RIFF/WAVE file")
+    Dim fmtTag, channels, bits, blockAlign As Integer
+    Dim rate As Integer
+    Dim haveFmt As Boolean
+    Dim dataOffset As Integer = -1
+    Dim dataSize As Integer
+    Dim pos As Integer = 12
+    While pos + 8 <= mb.Size
+      Dim id As String = mb.StringValue(pos, 4)
+      Dim size As Integer = mb.UInt32Value(pos + 4)
+      Dim body As Integer = pos + 8
+      If id = "fmt " Then
+        If size < 16 Or body + 16 > mb.Size Then Raise New UnsupportedFormatException("WAV: broken fmt chunk")
+        fmtTag = mb.UInt16Value(body)
+        channels = mb.UInt16Value(body + 2)
+        rate = mb.UInt32Value(body + 4)
+        blockAlign = mb.UInt16Value(body + 12)
+        bits = mb.UInt16Value(body + 14)
+        If fmtTag = kFormatExtensible And size >= 40 And body + 26 <= mb.Size Then
+          fmtTag = mb.UInt16Value(body + 24)    ' first two bytes of the sub-format GUID
+        End If
+        haveFmt = True
+      ElseIf id = "data" Then
+        dataOffset = body
+        dataSize = Min(size, mb.Size - body)    ' tolerate truncated files and size 0xFFFFFFFF
+        Exit While
+      End If
+      pos = body + size + (size Mod 2)
+    Wend
+    If Not haveFmt Then Raise New UnsupportedFormatException("WAV: no fmt chunk")
+    If dataOffset < 0 Then Raise New UnsupportedFormatException("WAV: no data chunk")
+    If channels < 1 Or channels > 8 Then Raise New UnsupportedFormatException("WAV: " + Str(channels) + " channels are not supported")
+    If rate < 1000 Or rate > 384000 Then Raise New UnsupportedFormatException("WAV: sample rate " + Str(rate) + " is not supported")
+    If dataSize > kMaxDataBytes Then Raise New UnsupportedFormatException("WAV: file too large")
+    Dim bytesPerSample As Integer
+    Select Case fmtTag
+    Case kFormatPCM
+      If bits <> 8 And bits <> 16 And bits <> 24 And bits <> 32 Then Raise New UnsupportedFormatException("WAV: " + Str(bits) + "-bit PCM is not supported")
+      bytesPerSample = bits \ 8
+    Case kFormatFloat
+      If bits <> 32 And bits <> 64 Then Raise New UnsupportedFormatException("WAV: " + Str(bits) + "-bit float is not supported")
+      bytesPerSample = bits \ 8
+    Case kFormatALaw, kFormatMuLaw
+      bytesPerSample = 1
+    Case Else
+      Raise New UnsupportedFormatException("WAV: compressed format " + Str(fmtTag) + " is not supported")
+    End Select
+    Dim frameBytes As Integer = Max(blockAlign, bytesPerSample * channels)
+    Dim frames As Integer = dataSize \ frameBytes
+    Dim buf As New AudioBuffer(rate, channels, frames)
+    Dim out As MemoryBlock = buf.Data
+    If fmtTag = kFormatPCM And bits = 16 And frameBytes = channels * 2 Then
+      If frames > 0 Then out.StringValue(0, frames * frameBytes) = mb.StringValue(dataOffset, frames * frameBytes)
+      Return buf
+    End If
+    For f As Integer = 0 To frames - 1
+      For c As Integer = 0 To channels - 1
+        Dim p As Integer = dataOffset + f * frameBytes + c * bytesPerSample
+        Dim v As Integer
+        Select Case fmtTag
+        Case kFormatPCM
+          Select Case bits
+          Case 8
+            v = (mb.UInt8Value(p) - 128) * 256
+          Case 16
+            v = mb.Int16Value(p)
+          Case 24
+            v = mb.Int16Value(p + 1)            ' upper 16 of 24 bits
+          Case 32
+            v = mb.Int16Value(p + 2)            ' upper 16 of 32 bits
+          End Select
+        Case kFormatFloat
+          If bits = 32 Then
+            v = AudioBuffer.Clip16(mb.SingleValue(p) * 32767)
+          Else
+            v = AudioBuffer.Clip16(mb.DoubleValue(p) * 32767)
+          End If
+        Case kFormatALaw
+          v = ALawToLinear(mb.UInt8Value(p))
+        Case kFormatMuLaw
+          v = MuLawToLinear(mb.UInt8Value(p))
+        End Select
+        out.Int16Value((f * channels + c) * 2) = v
+      Next
+    Next
+    Return buf
+  End Function
+
+  Protected Function MuLawToLinear(u As Integer) As Integer
+    ' G.711 µ-law byte → 16-bit sample.
+    Dim x As Integer = (Bitwise.OnesComplement(u)) And &hFF
+    Dim sign As Integer = x And &h80
+    Dim exponent As Integer = Bitwise.ShiftRight(x, 4) And &h07
+    Dim mantissa As Integer = x And &h0F
+    Dim magnitude As Integer = Bitwise.ShiftLeft(Bitwise.ShiftLeft(mantissa, 3) + &h84, exponent) - &h84
+    If sign <> 0 Then Return -magnitude
+    Return magnitude
+  End Function
+
+  Protected Function ALawToLinear(a As Integer) As Integer
+    ' G.711 A-law byte → 16-bit sample.
+    Dim x As Integer = (a Xor &h55) And &hFF
+    Dim sign As Integer = x And &h80
+    Dim exponent As Integer = Bitwise.ShiftRight(x, 4) And &h07
+    Dim mantissa As Integer = x And &h0F
+    Dim magnitude As Integer
+    If exponent = 0 Then
+      magnitude = Bitwise.ShiftLeft(mantissa, 4) + 8
+    Else
+      magnitude = Bitwise.ShiftLeft(Bitwise.ShiftLeft(mantissa, 4) + &h108, exponent - 1)
+    End If
+    If sign <> 0 Then Return magnitude
+    Return -magnitude
+  End Function
+End Module

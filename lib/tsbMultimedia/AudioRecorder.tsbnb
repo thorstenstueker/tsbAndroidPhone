@@ -1,0 +1,97 @@
+Class AudioRecorder
+  ' Records from an input device into an AudioBuffer (e.g. to save it with WaveFile).
+
+  Event LevelChanged(level As Double)
+  Event Stopped()
+  Event Error(message As String)
+
+  ' Input device name ("" = default), see AudioDevices.Inputs.
+  Property Device As String
+  Property SampleRate As Integer = 48000
+  Property Channels As Integer = 1
+  Property StreamName As String = "Recorder"
+  Property MediaRole As String
+  ' Stop automatically after this many ms; 0 = no limit.
+  Property MaxDurationMs As Integer
+  Property LastError As String
+
+  Private Property mIn As AudioInput
+  Private Property mRecording As AudioBuffer
+
+  Sub Destructor()
+    StopInput
+  End Sub
+
+  Computed IsRecording As Boolean
+    Get
+      Return mIn <> Nil
+    End Get
+  End Computed
+
+  ' What has been recorded so far (also after Stop, until the next Start).
+  Computed Recording As AudioBuffer
+    Get
+      Return mRecording
+    End Get
+  End Computed
+
+  Computed Level As Double
+    Get
+      If mIn = Nil Then Return 0
+      Return mIn.Level
+    End Get
+  End Computed
+
+  Function Start() As Boolean
+    StopInput
+    LastError = ""
+    mRecording = New AudioBuffer(SampleRate, Channels, 0)
+    mIn = New AudioInput(SampleRate, Channels)
+    mIn.Device = Device
+    mIn.StreamName = StreamName
+    mIn.MediaRole = MediaRole
+    AddHandler mIn.DataAvailable, AddressOf OnData
+    AddHandler mIn.Error, AddressOf OnError
+    If Not mIn.Open Then
+      LastError = mIn.LastError
+      StopInput
+      Return False
+    End If
+    Return True
+  End Function
+
+  Sub Stop()
+    If mIn = Nil Then Return
+    StopInput
+    RaiseEvent Stopped
+  End Sub
+
+  Private Sub OnData(sender As AudioInput, buf As AudioBuffer)
+    If mRecording = Nil Then Return
+    If MaxDurationMs > 0 Then
+      Dim room As Integer = AudioBuffer.FramesForMs(MaxDurationMs, SampleRate) - mRecording.FrameCount
+      If room < buf.FrameCount Then
+        If room > 0 Then mRecording.Append(buf.Slice(0, room))
+        Stop
+        Return
+      End If
+    End If
+    mRecording.Append(buf)
+    RaiseEvent LevelChanged(sender.Level)
+  End Sub
+
+  Private Sub OnError(sender As AudioInput, message As String)
+    LastError = message
+    StopInput
+    RaiseEvent Error(message)
+  End Sub
+
+  Private Sub StopInput()
+    If mIn = Nil Then Return
+    Dim i As AudioInput = mIn
+    mIn = Nil
+    RemoveHandler i.DataAvailable, AddressOf OnData
+    RemoveHandler i.Error, AddressOf OnError
+    i.Close
+  End Sub
+End Class

@@ -1,0 +1,231 @@
+Class AudioInput Implements AudioPumpClient
+  ' A recording stream from a sound device (microphone, headset, Bluetooth, the monitor of
+  ' an output, …). Recorded audio arrives in DataAvailable, on the main thread, roughly
+  ' every FragmentMs milliseconds.
+
+  Event DataAvailable(buf As AudioBuffer)
+  Event Error(message As String)
+
+  ' Source name from AudioDevices.Inputs (AudioDeviceInfo.Name); "" = the default input.
+  Property Device As String
+  Property StreamName As String = "Recording"
+  ' media.role for the sound server ("phone" for calls), see AudioOutput.MediaRole.
+  Property MediaRole As String
+  ' Wanted size of the pieces the server delivers, in ms (also the latency of recording).
+  Property FragmentMs As Integer = 20
+  ' Software gain applied to the recorded audio, 1.0 = unchanged.
+  Property Gain As Double = 1.0
+  ' Mute: silence is delivered instead of the recorded audio (the stream keeps running).
+  Property Mute As Boolean
+  Property LastError As String
+
+  Private Property mRate As Integer
+  Private Property mChannels As Integer
+  Private Property mStream As Ptr
+  Private Property mPaused As Boolean
+  Private Property mPending As MemoryBlock
+  Private Property mPeak As Double
+  Private Property mRms As Double
+  Private Property mFramesRead As Integer
+
+  Sub Constructor(sampleRate As Integer = 48000, channels As Integer = 1)
+    If sampleRate < 1000 Or sampleRate > 384000 Then Raise New InvalidArgumentException("AudioInput: sample rate out of range")
+    If channels < 1 Or channels > 8 Then Raise New InvalidArgumentException("AudioInput: 1 to 8 channels")
+    mRate = sampleRate
+    mChannels = channels
+  End Sub
+
+  Sub Destructor()
+    Close
+  End Sub
+
+  Computed SampleRate As Integer
+    Get
+      Return mRate
+    End Get
+  End Computed
+
+  Computed Channels As Integer
+    Get
+      Return mChannels
+    End Get
+  End Computed
+
+  Computed IsOpen As Boolean
+    Get
+      Return mStream <> Nil
+    End Get
+  End Computed
+
+  Computed IsPaused As Boolean
+    Get
+      Return mPaused
+    End Get
+  End Computed
+
+  ' Peak level of the last delivered piece, 0.0 … 1.0 (before Mute, after Gain).
+  Computed Level As Double
+    Get
+      Return mPeak
+    End Get
+  End Computed
+
+  Computed RmsLevel As Double
+    Get
+      Return mRms
+    End Get
+  End Computed
+
+  Computed FramesRead As Integer
+    Get
+      Return mFramesRead
+    End Get
+  End Computed
+
+  Computed ActualDevice As String
+    Get
+      If mStream = Nil Then Return ""
+      Return PulseAPI.pa_stream_get_device_name(mStream)
+    End Get
+  End Computed
+
+  Function Open() As Boolean
+    If mStream <> Nil Then Return True
+    LastError = ""
+    If Not AudioSystem.Start Then
+      LastError = AudioSystem.LastError
+      Return False
+    End If
+    Dim props As Ptr = PulseAPI.pa_proplist_new
+    If MediaRole <> "" Then Call PulseAPI.pa_proplist_sets(props, "media.role", MediaRole)
+    Dim ss As MemoryBlock = PulseAPI.SampleSpec(mRate, mChannels)
+    mStream = PulseAPI.pa_stream_new_with_proplist(AudioSystem.Context, StreamName, ss, Nil, props)
+    PulseAPI.pa_proplist_free(props)
+    If mStream = Nil Then
+      LastError = "Could not create the stream: " + AudioSystem.ContextErrorText
+      Return False
+    End If
+    Dim frag As UInt32 = Max(5, FragmentMs) * mRate \ 1000 * mChannels * 2
+    Dim attr As MemoryBlock = PulseAPI.BufferAttr(PulseAPI.kDefault, PulseAPI.kDefault, PulseAPI.kDefault, PulseAPI.kDefault, frag)
+    Dim rc As Int32
+    If Device = "" Then
+      rc = PulseAPI.pa_stream_connect_record(mStream, Nil, attr, PulseAPI.FlagAdjustLatency)
+    Else
+      Dim n As Integer = LenB(Device)
+      Dim dev As New MemoryBlock(n + 1)
+      dev.StringValue(0, n) = Device
+      rc = PulseAPI.pa_stream_connect_record(mStream, dev, attr, PulseAPI.FlagAdjustLatency)
+    End If
+    If rc < 0 Then
+      LastError = "Could not connect the stream: " + AudioSystem.ContextErrorText
+      ReleaseStream
+      Return False
+    End If
+    Dim st As Int32 = AudioSystem.WaitForStream(mStream, 3000)
+    If st <> PulseAPI.StreamReady Then
+      LastError = "The input device is not available: " + AudioSystem.ContextErrorText
+      ReleaseStream
+      Return False
+    End If
+    If Device <> "" And ActualDevice <> Device Then
+      ' PipeWire moves a stream for an unknown device to the default one instead of failing
+      LastError = "Input device not found: " + Device
+      ReleaseStream
+      Return False
+    End If
+    mPending = New MemoryBlock(0)
+    mFramesRead = 0
+    mPeak = 0
+    mRms = 0
+    mPaused = False
+    AudioSystem.Register(Self)
+    Return True
+  End Function
+
+  Sub Close()
+    AudioSystem.Unregister(Self)
+    ReleaseStream
+    mPending = Nil
+    mPeak = 0
+    mRms = 0
+  End Sub
+
+  Sub Pause()
+    If mStream = Nil Or mPaused Then Return
+    PulseAPI.ReleaseOperation(PulseAPI.pa_stream_cork(mStream, 1, Nil, Nil))
+    mPaused = True
+  End Sub
+
+  Sub Resume()
+    If mStream = Nil Or Not mPaused Then Return
+    PulseAPI.ReleaseOperation(PulseAPI.pa_stream_cork(mStream, 0, Nil, Nil))
+    mPaused = False
+  End Sub
+
+  ' ── AudioPumpClient ──
+
+  Sub PumpService()
+    If mStream = Nil Then Return
+    Dim st As Int32 = PulseAPI.pa_stream_get_state(mStream)
+    If st = PulseAPI.StreamFailed Or st = PulseAPI.StreamTerminated Then
+      Fail("The input stream was closed by the sound server (device removed?).")
+      Return
+    End If
+    If st <> PulseAPI.StreamReady Then Return
+    Dim collected As New MemoryBlock(0)
+    If mPending <> Nil And mPending.Size > 0 Then collected.Append(mPending)
+    Dim got As Boolean
+    For guard As Integer = 1 To 64
+      Dim p As Ptr
+      Dim n As Int64
+      If PulseAPI.pa_stream_peek(mStream, p, n) < 0 Then
+        Fail("Reading from the input stream failed: " + AudioSystem.ContextErrorText)
+        Return
+      End If
+      If n <= 0 Then Exit For
+      If p = Nil Then
+        collected.Append(New MemoryBlock(n))   ' hole in the stream: silence
+      Else
+        Dim view As New MemoryBlock(p, n)
+        collected.Append(view.MidB(0, n))
+      End If
+      Call PulseAPI.pa_stream_drop(mStream)
+      got = True
+    Next
+    If Not got Then Return
+    Dim frameBytes As Integer = mChannels * 2
+    Dim usable As Integer = collected.Size - (collected.Size Mod frameBytes)
+    If usable < collected.Size Then
+      mPending = collected.MidB(usable)
+    Else
+      mPending = New MemoryBlock(0)
+    End If
+    If usable = 0 Then Return
+    Dim buf As AudioBuffer = AudioBuffer.FromBytes(collected.MidB(0, usable), mRate, mChannels)
+    If Gain <> 1.0 Then buf.ApplyGain(Gain)
+    mPeak = buf.Peak
+    mRms = buf.Rms
+    mFramesRead = mFramesRead + buf.FrameCount
+    If Mute Then buf = New AudioBuffer(mRate, mChannels, buf.FrameCount)
+    RaiseEvent DataAvailable(buf)
+  End Sub
+
+  Sub PumpContextLost(message As String)
+    Fail(message)
+  End Sub
+
+  Private Sub ReleaseStream()
+    If mStream <> Nil Then
+      Call PulseAPI.pa_stream_disconnect(mStream)
+      PulseAPI.pa_stream_unref(mStream)
+      mStream = Nil
+    End If
+    mPaused = False
+  End Sub
+
+  Private Sub Fail(message As String)
+    LastError = message
+    Close
+    RaiseEvent Error(message)
+  End Sub
+End Class

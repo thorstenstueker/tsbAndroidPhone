@@ -1,0 +1,242 @@
+Class DBusConnection
+  ' A private connection to the session or system bus.
+  ' Signals (after AddMatch) arrive in SignalReceived on the main thread; method calls are
+  ' sent with Send (reply later in DBusPendingCall.Completed) or Call (waits, for quick
+  ' calls only). Nothing blocks for long: a timer polls the connection every PollPeriod ms.
+
+  Event SignalReceived(signal As DBusMessage)
+  Event Disconnected()
+
+  Property LastError As String
+  Property PollPeriod As Integer = 15
+
+  Private Property mConn As Ptr
+  Private Property mPump As DBusPumpTimer
+  Private Property mPending() As DBusPendingCall
+  Private Property mInbox() As DBusMessage
+  Private Property mInPump As Boolean
+
+  Sub Destructor()
+    Close
+  End Sub
+
+  Computed IsConnected As Boolean
+    Get
+      If mConn = Nil Then Return False
+      Return DBusAPI.dbus_connection_get_is_connected(mConn) <> 0
+    End Get
+  End Computed
+
+  Computed UniqueName As String
+    Get
+      If mConn = Nil Then Return ""
+      Return DBusAPI.dbus_bus_get_unique_name(mConn)
+    End Get
+  End Computed
+
+  Function Open(systemBus As Boolean = False) As Boolean
+    Close
+    LastError = ""
+    Dim err As MemoryBlock
+    Try
+      err = DBusAPI.NewError
+    Catch e As FunctionNotFoundException
+      LastError = "libdbus-1 is not installed."
+      Return False
+    End Try
+    Dim bus As Int32 = DBusAPI.BusSession
+    If systemBus Then bus = DBusAPI.BusSystem
+    mConn = DBusAPI.dbus_bus_get_private(bus, err)
+    Dim msg As String = DBusAPI.TakeError(err)
+    If mConn = Nil Then
+      LastError = "Cannot connect to the D-Bus bus: " + msg
+      Return False
+    End If
+    DBusAPI.dbus_connection_set_exit_on_disconnect(mConn, 0)
+    mPump = New DBusPumpTimer
+    mPump.Target = New WeakRef(Self)
+    mPump.Period = Max(1, PollPeriod)
+    mPump.Mode = Timer.ModeMultiple
+    Return True
+  End Function
+
+  Sub Close()
+    If mPump <> Nil Then
+      mPump.Mode = Timer.ModeOff
+      mPump = Nil
+    End If
+    If mConn <> Nil Then
+      DBusAPI.dbus_connection_close(mConn)
+      DBusAPI.dbus_connection_unref(mConn)
+      mConn = Nil
+    End If
+    Dim pend() As DBusPendingCall
+    For Each p As DBusPendingCall In mPending
+      pend.Add(p)
+    Next
+    mPending.RemoveAll
+    mInbox.RemoveAll
+    For Each p As DBusPendingCall In pend
+      p.Complete(Nil)
+    Next
+  End Sub
+
+  Function AddMatch(rule As String) As Boolean
+    ' Subscribes to signals, e.g. "type='signal',sender='org.example',interface='…'".
+    If mConn = Nil Then Return False
+    Dim err As MemoryBlock = DBusAPI.NewError
+    DBusAPI.dbus_bus_add_match(mConn, rule, err)
+    Dim msg As String = DBusAPI.TakeError(err)
+    If msg <> "" Then
+      LastError = msg
+      Return False
+    End If
+    Return True
+  End Function
+
+  Function Send(msg As DBusMessage, timeoutMs As Integer = 25000) As DBusPendingCall
+    ' Sends a method call; the reply arrives later in the result's Completed event.
+    ' Returns Nil when the message could not be sent (LastError).
+    If mConn = Nil Or msg = Nil Or msg.NativeHandle = Nil Then
+      LastError = "not connected"
+      Return Nil
+    End If
+    Dim serial As UInt32
+    If DBusAPI.dbus_connection_send(mConn, msg.NativeHandle, serial) = 0 Then
+      LastError = "out of memory while sending"
+      Return Nil
+    End If
+    DBusAPI.dbus_connection_flush(mConn)
+    Dim p As New DBusPendingCall
+    p.Serial = serial
+    p.Deadline = System.Microseconds + timeoutMs * 1000.0
+    p.Description = msg.Interface + "." + msg.Member
+    mPending.Add(p)
+    Return p
+  End Function
+
+  Sub SendNoReply(msg As DBusMessage)
+    If mConn = Nil Or msg = Nil Or msg.NativeHandle = Nil Then Return
+    DBusAPI.dbus_message_set_no_reply(msg.NativeHandle, 1)
+    Dim serial As UInt32
+    Call DBusAPI.dbus_connection_send(mConn, msg.NativeHandle, serial)
+    DBusAPI.dbus_connection_flush(mConn)
+  End Sub
+
+  Function Call(msg As DBusMessage, timeoutMs As Integer = 3000) As DBusMessage
+    ' Sends a method call and waits for the reply (in steps of 10 ms; other messages that
+    ' arrive meanwhile are kept for later). Returns the reply (check IsError) or Nil on
+    ' timeout. Use it only for calls that answer at once.
+    Dim p As DBusPendingCall = Send(msg, timeoutMs)
+    If p = Nil Then Return Nil
+    Dim idx As Integer = mPending.IndexOf(p)
+    If idx >= 0 Then mPending.RemoveAt(idx)
+    While System.Microseconds < p.Deadline And mConn <> Nil
+      If DBusAPI.dbus_connection_read_write(mConn, 10) = 0 Then Exit While
+      Do
+        Dim raw As Ptr = DBusAPI.dbus_connection_pop_message(mConn)
+        If raw = Nil Then Exit Do
+        Dim m As DBusMessage = DBusMessage.FromNative(raw)
+        DBusAPI.dbus_message_unref(raw)
+        If (m.MessageType = DBusAPI.MessageMethodReturn Or m.MessageType = DBusAPI.MessageError) And m.ReplySerial = p.Serial Then
+          If m.IsError Then LastError = m.ErrorText
+          Return m
+        End If
+        mInbox.Add(m)
+      Loop
+    Wend
+    LastError = "no answer to " + p.Description + " within " + Str(timeoutMs) + " ms"
+    Return Nil
+  End Function
+
+  Sub Pump()
+    ' Internal (DBusPumpTimer): reads what has arrived and dispatches it.
+    If mInPump Or mConn = Nil Then Return
+    mInPump = True
+    Dim alive As Boolean = DBusAPI.dbus_connection_read_write(mConn, 0) <> 0
+    Do
+      Dim raw As Ptr = DBusAPI.dbus_connection_pop_message(mConn)
+      If raw = Nil Then Exit Do
+      mInbox.Add(DBusMessage.FromNative(raw))
+      DBusAPI.dbus_message_unref(raw)
+    Loop
+    Dim box() As DBusMessage
+    For Each m As DBusMessage In mInbox
+      box.Add(m)
+    Next
+    mInbox.RemoveAll
+    For Each m As DBusMessage In box
+      Dispatch(m)
+      If mConn = Nil Then Exit For
+    Next
+    ' timeouts
+    Dim now As Double = System.Microseconds
+    For i As Integer = mPending.LastIndex To 0 Step -1
+      If i <= mPending.LastIndex Then
+        Dim p As DBusPendingCall = mPending(i)
+        If now > p.Deadline Then
+          mPending.RemoveAt(i)
+          p.Complete(Nil)
+        End If
+      End If
+    Next
+    mInPump = False
+    If Not alive Or (mConn <> Nil And Not IsConnected) Then
+      LastError = "D-Bus connection lost"
+      Close
+      RaiseEvent Disconnected
+    End If
+  End Sub
+
+  Private Sub Dispatch(m As DBusMessage)
+    Select Case m.MessageType
+    Case DBusAPI.MessageSignal
+      RaiseEvent SignalReceived(m)
+    Case DBusAPI.MessageMethodReturn, DBusAPI.MessageError
+      For i As Integer = 0 To mPending.LastIndex
+        If mPending(i).Serial = m.ReplySerial Then
+          Dim p As DBusPendingCall = mPending(i)
+          mPending.RemoveAt(i)
+          p.Complete(m)
+          Return
+        End If
+      Next
+    End Select
+  End Sub
+
+  ' ── helpers for the standard interfaces ──
+
+  Function GetProperty(destination As String, path As String, iface As String, name As String, timeoutMs As Integer = 3000) As DBusValue
+    ' org.freedesktop.DBus.Properties.Get (waits); Nil on error (LastError).
+    Dim m As DBusMessage = DBusMessage.NewMethodCall(destination, path, "org.freedesktop.DBus.Properties", "Get")
+    m.AppendString(iface)
+    m.AppendString(name)
+    Dim r As DBusMessage = Call(m, timeoutMs)
+    If r = Nil Or r.IsError Or r.Arg(0) = Nil Then Return Nil
+    Return r.Arg(0).Unwrapped
+  End Function
+
+  Function GetAllProperties(destination As String, path As String, iface As String, timeoutMs As Integer = 3000) As DBusValue
+    Dim m As DBusMessage = DBusMessage.NewMethodCall(destination, path, "org.freedesktop.DBus.Properties", "GetAll")
+    m.AppendString(iface)
+    Dim r As DBusMessage = Call(m, timeoutMs)
+    If r = Nil Or r.IsError Then Return Nil
+    Return r.Arg(0)
+  End Function
+
+  Function GetManagedObjects(destination As String, path As String, timeoutMs As Integer = 5000) As DBusValue
+    ' org.freedesktop.DBus.ObjectManager.GetManagedObjects: a{oa{sa{sv}}}; Nil on error.
+    Dim m As DBusMessage = DBusMessage.NewMethodCall(destination, path, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+    Dim r As DBusMessage = Call(m, timeoutMs)
+    If r = Nil Or r.IsError Then Return Nil
+    Return r.Arg(0)
+  End Function
+
+  Function NameHasOwner(name As String) As Boolean
+    Dim m As DBusMessage = DBusMessage.NewMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner")
+    m.AppendString(name)
+    Dim r As DBusMessage = Call(m, 2000)
+    If r = Nil Or r.IsError Or r.Arg(0) = Nil Then Return False
+    Return r.Arg(0).AsBoolean
+  End Function
+End Class
