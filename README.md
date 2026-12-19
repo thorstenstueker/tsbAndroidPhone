@@ -1,9 +1,43 @@
-# phoneAndroid – Telefonieren mit dem Android-Telefon am Linux-Desktop
+# tsbAndroidPhone – Telefonieren mit dem Android-Telefon am Linux-Desktop
 
-Ziel: Anrufe des Android-Telefons am Linux-Desktop annehmen, führen und selbst starten,
-mit Mikrofon und Lautsprecher (oder Headset) des PCs. Alles in **tsbNeoBasic**. Die
-Bausteine sind Quelltext-Bibliotheken, die in jedes Projekt eingebunden werden können.
-Sie sind **nicht** Teil des Preludes.
+Mit **tsbPhone** nimmt man Anrufe des Android-Telefons am Linux-Desktop an, führt sie und
+startet sie selbst, mit Mikrofon und Lautsprecher (oder Headset) des PCs. Der PC wird dazu
+zur Bluetooth-Freisprecheinrichtung. Auf dem Telefon muss **keine App** installiert werden.
+
+Alles ist in **tsbNeoBasic** geschrieben. Die Bausteine (`lib/`) sind Quelltext-Bibliotheken,
+die man in jedes tsbNeoBasic-Projekt einbinden kann.
+
+## Installation (Linux x86-64)
+
+Die Pakete gibt es unter [Releases](https://github.com/thorstenstueker/tsbAndroidPhone/releases):
+
+```sh
+sudo dnf install ./tsbphone-1.0.0-1.x86_64.rpm        # Fedora, openSUSE, RHEL-Familie
+sudo apt install ./tsbphone_1.0.0-1_amd64.deb         # Debian 13, Ubuntu 25.04 und neuer
+```
+
+Danach steht **tsbPhone** im Startmenü. Voraussetzung ist PipeWire 1.4 oder neuer mit
+seinem Telefonie-Dienst. Die Pakete ziehen alle Abhängigkeiten nach.
+
+**➜ Koppeln und Verbinden des Telefons: [docs/VERBINDEN.md](docs/VERBINDEN.md)**
+
+Zu jedem Release gehört eine **SBOM** im Format CycloneDX 1.6 (`tsbphone-<version>.cdx.json`;
+eine Kopie liegt nach der Installation unter `/usr/share/doc/tsbphone/sbom.cdx.json`). Sie
+erfüllt die Anforderungen des EU Cyber Resilience Act (Felder nach BSI TR-03183-2) und
+enthält:
+
+- das Programm mit Version, Lizenz und SHA-512,
+- die drei Bibliotheken dieses Repos,
+- die statisch gelinkte tsbNeoBasic-Laufzeit mit allen Rust-Crates (Version, Lizenz,
+  Autoren, SHA-512),
+- die Systembibliotheken und Dienste, die zur Laufzeit gebraucht werden.
+
+`SHA512SUMS` enthält die Prüfsummen aller Dateien des Releases.
+
+## Lizenz
+
+[MIT](LICENSE). Die statisch gelinkten Rust-Crates stehen unter ihren eigenen Lizenzen
+(MIT, Apache-2.0 und verwandte), siehe SBOM.
 
 ## Architektur
 
@@ -13,8 +47,8 @@ Sie sind **nicht** Teil des Preludes.
                      Anrufsteuerung (D-Bus)            Gesprächs-Audio (SCO)
                   org.pipewire.Telephony / org.ofono    bluez_input / bluez_output
                                         │                    │
-                               tsbTelephony (geplant)   tsbMultimedia  ◄── dieser Schritt
-                                        └──────── Telefon-App (geplant) ┘
+                               tsbTelephony             tsbMultimedia
+                                        └──────── tsbPhone ─────────┘
 ```
 
 * **Warum Bluetooth-Freisprechen (HFP)?** Android erlaubt normalen Apps seit Version 10
@@ -23,7 +57,7 @@ Sie sind **nicht** Teil des Preludes.
   nicht nötig.
 * Ab Version 1.4 übernimmt PipeWire die Bluetooth-Seite (RFCOMM, SCO, mSBC/CVSD). Es stellt die
   Anrufsteuerung als D-Bus-Dienst `org.pipewire.Telephony` bereit, auf Wunsch auch
-  ofono-kompatibel. Auf diesem Rechner läuft PipeWire 1.6.12, und der Dienst ist aktiv.
+  ofono-kompatibel. Getestet mit PipeWire 1.6.12 (Fedora 44).
 * Das Gesprächs-Audio erscheint als normale Quelle und Senke. `tsbMultimedia` verbindet sie
   mit Mikrofon und Lautsprecher: zwei `AudioBridge`s.
 
@@ -131,11 +165,17 @@ Geräte- und Pegelanzeige, Echo-Unterdrückung, Klingelton,
 Benachrichtigung mit „Annehmen/Ablehnen“, Anrufliste. Einstellungen, Anrufliste und
 Protokoll liegen in `~/.config/tsbPhone/`.
 
+Aus dem Quelltext bauen (braucht den tsbNeoBasic-Compiler):
+
 ```sh
 T=~/Schreibtisch/tsbNeoBasic-linux-x64/tsbneobasic
 $T build apps/tsbPhone/tsbPhone.tsbnbproj --release
-apps/tsbPhone/install-desktop-entry.sh        # Startmenü + Icons (--remove entfernt)
+apps/tsbPhone/install-desktop-entry.sh        # Startmenü + Icons für diesen Benutzer (--remove entfernt)
 ```
+
+Pakete und SBOM eines Releases baut `packaging/build-packages.sh`. Es braucht `podman`, weil
+`rpmbuild` und `dpkg-deb` in Fedora- und Debian-Containern laufen. Das Ergebnis liegt in
+`dist/`.
 
 Logo: `apps/tsbPhone/Resources/tsbPhone.svg` (ab 48 px) und `tsbPhone-small.svg` (16–32 px),
 dazu PNGs in allen Größen unter `Resources/hicolor`. Aktions-Icons liegen in
