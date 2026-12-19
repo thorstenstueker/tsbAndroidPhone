@@ -1,0 +1,157 @@
+Class SipPhone
+  ' A telephone line over the internet: the account with its calls.
+  ' One call at a time; a second caller hears the busy tone.
+
+  Event CallAdded(c As SipCall)
+  Event CallChanged(c As SipCall)
+  Event CallRemoved(c As SipCall)
+  Event MediaStarted(c As SipCall)
+
+  Property LastError As String
+  Private Property mAccount As SipAccount
+  Private Property mCall As SipCall
+
+  Sub Constructor(account As SipAccount)
+    mAccount = account
+    AddHandler mAccount.RequestReceived, AddressOf OnRequest
+    AddHandler mAccount.ResponseReceived, AddressOf OnResponse
+  End Sub
+
+  Computed Account As SipAccount
+    Get
+      Return mAccount
+    End Get
+  End Computed
+
+  ' The current call or Nil.
+  Computed CurrentCall As SipCall
+    Get
+      Return mCall
+    End Get
+  End Computed
+
+  Function Dial(number As String) As Boolean
+    LastError = ""
+    Dim n As String = DialString(number)
+    If n = "" Then
+      LastError = "Ungültige Nummer."
+    ElseIf Not mAccount.IsRegistered Then
+      LastError = "Nicht angemeldet."
+    ElseIf mCall <> Nil Then
+      LastError = "Es läuft schon ein Gespräch."
+    End If
+    If LastError <> "" Then Return False
+    Dim c As New SipCall(mAccount)
+    Take(c)
+    If Not c.Dial(n) Then
+      LastError = c.EndReason
+      Release
+      Return False
+    End If
+    RaiseEvent CallAdded(c)
+    Return True
+  End Function
+
+  Sub Close()
+    ' Ends the call and logs out.
+    If mCall <> Nil Then mCall.Hangup
+    mAccount.Stop
+  End Sub
+
+  Shared Function DialString(number As String) As String
+    ' "+49 (5263) 938-11" → "0049526393811"; "" if there is anything but a number in it.
+    Dim result As String
+    For i As Integer = 0 To number.Length - 1
+      Dim ch As String = number.Middle(i, 1)
+      If "0123456789*#".IndexOf(ch) >= 0 Then
+        result = result + ch
+      ElseIf ch = "+" And result = "" Then
+        result = "00"
+      ElseIf " -/().".IndexOf(ch) < 0 Then
+        Return ""
+      End If
+    Next
+    If result.Length > 40 Then Return ""
+    Return result.ReplaceAll("#", "%23")
+  End Function
+
+  Private Sub Take(c As SipCall)
+    mCall = c
+    AddHandler c.Changed, AddressOf OnChanged
+    AddHandler c.Ended, AddressOf OnEnded
+    AddHandler c.MediaStarted, AddressOf OnMedia
+  End Sub
+
+  Private Sub Release()
+    If mCall = Nil Then Return
+    Dim c As SipCall = mCall
+    mCall = Nil
+    RemoveHandler c.Changed, AddressOf OnChanged
+    RemoveHandler c.Ended, AddressOf OnEnded
+    RemoveHandler c.MediaStarted, AddressOf OnMedia
+    mLast = c   ' a late answer (BYE with password, crossing 200) still belongs to it
+  End Sub
+  Private Property mLast As SipCall
+
+  Private Function Find(m As SipMessage) As SipCall
+    Dim id As String = m.Header("Call-ID")
+    If mCall <> Nil Then
+      If mCall.CallId = id Then Return mCall
+    End If
+    If mLast <> Nil Then
+      If mLast.CallId = id Then Return mLast
+    End If
+    Return Nil
+  End Function
+
+  Private Function OnRequest(sender As SipAccount, m As SipMessage) As Boolean
+    Dim c As SipCall = Find(m)
+    If c <> Nil Then
+      c.HandleRequest(m)
+      Return True
+    End If
+    Select Case m.Method
+    Case "INVITE"
+      If SipMessage.Parameter(m.Header("To"), "tag") <> "" Then
+        mAccount.Send(m.NewResponse(481, "Call/Transaction Does Not Exist"))
+      ElseIf m.Header("Require") <> "" Then
+        Dim r As SipMessage = m.NewResponse(420, "Bad Extension")
+        r.Add("Unsupported", m.Header("Require"))
+        mAccount.Send(r)
+      ElseIf mCall <> Nil Then
+        mAccount.Send(m.NewResponse(486, "Busy Here", SipAccount.Token(8)))
+      Else
+        Dim n As New SipCall(mAccount)
+        Take(n)
+        n.Incoming(m)
+        RaiseEvent CallAdded(n)
+      End If
+      Return True
+    Case "BYE", "CANCEL"
+      mAccount.Send(m.NewResponse(481, "Call/Transaction Does Not Exist"))
+      Return True
+    Case "NOTIFY"
+      mAccount.Send(m.NewResponse(200, "OK"))
+      Return True
+    End Select
+    Return False
+  End Function
+
+  Private Sub OnResponse(sender As SipAccount, m As SipMessage)
+    Dim c As SipCall = Find(m)
+    If c <> Nil Then c.HandleResponse(m)
+  End Sub
+
+  Private Sub OnChanged(sender As SipCall)
+    RaiseEvent CallChanged(sender)
+  End Sub
+
+  Private Sub OnMedia(sender As SipCall)
+    RaiseEvent MediaStarted(sender)
+  End Sub
+
+  Private Sub OnEnded(sender As SipCall)
+    If sender = mCall Then Release
+    RaiseEvent CallRemoved(sender)
+  End Sub
+End Class

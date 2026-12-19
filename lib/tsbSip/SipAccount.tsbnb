@@ -1,0 +1,342 @@
+Class SipAccount
+  ' Keeps one SIP account registered (RFC 3261): connects, logs in, renews in time and
+  ' connects again after network failures or standby. The provider sends calls here only
+  ' while the account is registered; otherwise they go to the diversion set there.
+
+  Event StateChanged()
+  ' Requests of the server that the account does not answer itself (INVITE, BYE, …).
+  ' Return True when handled; otherwise the account refuses them.
+  Event RequestReceived(request As SipMessage) As Boolean
+  ' Answers to requests other than REGISTER.
+  Event ResponseReceived(response As SipMessage)
+  Event Log(message As String)
+
+  ' The sipgate values are the defaults.
+  Property Domain As String = "sipgate.de"
+  Property Server As String = "sip.sipgate.de"
+  Property Port As Integer = 5061
+  Property Secure As Boolean = True
+  ' PEM file with the trusted certificate, only for servers of one's own (tests).
+  Property CertificateFile As FolderItem
+  Property User As String
+  Property Password As String
+  Property UserAgent As String = "tsbPhone"
+
+  ' Wanted duration of a registration in seconds; the server may change it.
+  Property Expires As Integer = 600
+  ' Renewed at the latest after this many seconds: a dead connection is noticed early.
+  Property MaxRenewSeconds As Integer = 120
+  Property KeepAliveSeconds As Integer = 25
+  Property ResponseTimeoutMs As Integer = 10000
+  ' First pause before connecting again; doubles up to one minute.
+  Property RetryMs As Integer = 2000
+  Property LogoutTimeoutMs As Integer = 2000
+  Property LastError As String
+
+  Private Property mState As String = "offline"
+  Private Property mConn As SipConnection
+  Private Property mTimer As SipTimer
+  Private Property mCallId As String
+  Private Property mFromTag As String
+  Private Property mSequence As Integer
+  Private Property mTries As Integer
+  Private Property mLoggingOut As Boolean
+  Private Property mFailures As Integer
+  Private Property mDeadline As Double
+  Private Property mRenewAt As Double
+  Private Property mRetryAt As Double
+  Private Property mKeepAliveAt As Double
+  Private Property mLastTick As Double
+
+  Sub Destructor()
+    Drop
+    If mTimer <> Nil Then mTimer.Mode = Timer.ModeOff
+  End Sub
+
+  ' offline, connecting, registering, registered, waiting (for the next try),
+  ' refused (wrong credentials: no more tries until Start)
+  Computed State As String
+    Get
+      Return mState
+    End Get
+  End Computed
+
+  Computed IsRegistered As Boolean
+    Get
+      Return mState = "registered"
+    End Get
+  End Computed
+
+  Function Start() As Boolean
+    Stop
+    LastError = ""
+    If Not ValidName(User) Or Not ValidName(Domain) Or Not ValidName(Server) Or Password = "" Then
+      LastError = "SIP-ID, Passwort oder Server fehlen oder sind ungültig."
+      Return False
+    End If
+    mCallId = Token(16)
+    mFromTag = Token(8)
+    mSequence = 0
+    mFailures = 0
+    mLastTick = 0
+    mTimer = New SipTimer
+    mTimer.Target = New WeakRef(Self)
+    mTimer.Period = 100
+    mTimer.Mode = Timer.ModeMultiple
+    Connect
+    Return True
+  End Function
+
+  Sub Stop()
+    ' Logs out, so that the provider's diversion takes over at once. Waits for the
+    ' confirmation (at most LogoutTimeoutMs): the server asks for the password here, too.
+    If mTimer <> Nil Then
+      mTimer.Mode = Timer.ModeOff
+      mTimer = Nil
+    End If
+    If mConn <> Nil And mState = "registered" Then
+      LogOut
+    End If
+    Drop
+    SetState("offline")
+  End Sub
+
+  Private Sub LogOut()
+    mLoggingOut = True
+    Register("", "")
+    Dim limit As Double = System.Microseconds + LogoutTimeoutMs * 1000.0
+    While mLoggingOut And mConn <> Nil And System.Microseconds < limit
+      mConn.Poll
+      If mLoggingOut Then App.SleepCurrentThread(5)
+    Wend
+    If mLoggingOut Then
+      RaiseEvent Log("SIP: Abmeldung nicht bestätigt")
+    Else
+      RaiseEvent Log("SIP: abgemeldet")
+    End If
+    mLoggingOut = False
+  End Sub
+
+  Sub Send(m As SipMessage)
+    If mConn <> Nil Then mConn.Send(m)
+  End Sub
+
+  Sub Tick()
+    ' Internal (SipTimer).
+    Dim now As Double = DateTime.Now.SecondsFrom1970
+    Dim slept As Boolean = mLastTick > 0 And now - mLastTick > 20
+    mLastTick = now
+    If slept And mState <> "refused" And mState <> "offline" Then
+      ' standby: the old connection is dead although it does not look like it
+      RaiseEvent Log("SIP: nach Pause neu verbinden")
+      Drop
+      mFailures = 0
+      Connect
+      Return
+    End If
+    Dim t As Double = System.Microseconds
+    If mDeadline > 0 And t > mDeadline Then
+      Again("keine Antwort vom Server")
+    ElseIf mState = "waiting" And t > mRetryAt Then
+      Connect
+    ElseIf mState = "registered" And mDeadline = 0 And t > mRenewAt Then
+      Register("", "")
+    ElseIf mState = "registered" And t > mKeepAliveAt Then
+      mConn.SendKeepAlive
+      mKeepAliveAt = t + KeepAliveSeconds * 1000000.0
+    End If
+  End Sub
+
+  ' ── connection ──
+
+  Private Sub Connect()
+    Drop
+    SetState("connecting")
+    mConn = New SipConnection
+    mConn.Secure = Secure
+    If CertificateFile <> Nil Then mConn.CertificateFile = CertificateFile
+    mConn.Address = Server
+    mConn.Port = Port
+    AddHandler mConn.Opened, AddressOf OnOpened
+    AddHandler mConn.MessageReceived, AddressOf OnMessage
+    AddHandler mConn.Lost, AddressOf OnLost
+    mDeadline = System.Microseconds + ResponseTimeoutMs * 1000.0
+    mConn.Connect
+  End Sub
+
+  Private Sub Drop()
+    mDeadline = 0
+    If mConn = Nil Then Return
+    Dim c As SipConnection = mConn
+    mConn = Nil
+    RemoveHandler c.Opened, AddressOf OnOpened
+    RemoveHandler c.MessageReceived, AddressOf OnMessage
+    RemoveHandler c.Lost, AddressOf OnLost
+    c.Shutdown
+  End Sub
+
+  Private Sub Again(reason As String)
+    LastError = reason
+    Drop
+    Dim pause As Double = Min(60000.0, RetryMs * 2.0 ^ Min(mFailures, 10))
+    mFailures = mFailures + 1
+    mRetryAt = System.Microseconds + pause * 1000.0
+    RaiseEvent Log("SIP: " + reason + ", neuer Versuch in " + Format(pause / 1000, "0.0") + " s")
+    SetState("waiting")
+  End Sub
+
+  Private Sub OnOpened(sender As SipConnection)
+    SetState("registering")
+    Register("", "")
+  End Sub
+
+  Private Sub OnLost(sender As SipConnection, reason As String)
+    Again("Verbindung getrennt (" + reason + ")")
+  End Sub
+
+  ' ── registration ──
+
+  Function LocalAddress() As String
+    Dim here As String
+    If mConn <> Nil Then here = mConn.LocalAddress
+    Return If(here = "", "127.0.0.1", here)
+  End Function
+
+  Function NewVia() As String
+    Return "SIP/2.0/" + If(Secure, "TLS", "TCP") + " " + LocalAddress + ":5060;branch=z9hG4bK" + Token(12) + ";rport"
+  End Function
+
+  Function ContactUri() As String
+    Return "<sip:" + User + "@" + LocalAddress + ":5060;transport=" + If(Secure, "tls", "tcp") + ">"
+  End Function
+
+  Private Function NewRegister(seconds As Integer, authName As String, authValue As String) As SipMessage
+    mSequence = mSequence + 1
+    Dim me_ As String = "<sip:" + User + "@" + Domain + ">"
+    Dim m As SipMessage = SipMessage.NewRequest("REGISTER", "sip:" + Domain)
+    m.Add("Via", NewVia)
+    m.Add("Max-Forwards", "70")
+    m.Add("From", me_ + ";tag=" + mFromTag)
+    m.Add("To", me_)
+    m.Add("Call-ID", mCallId)
+    m.Add("CSeq", Str(mSequence) + " REGISTER")
+    m.Add("Contact", ContactUri + ";expires=" + Str(seconds))
+    m.Add("Expires", Str(seconds))
+    m.Add("User-Agent", UserAgent)
+    If authName <> "" Then m.Add(authName, authValue)
+    Return m
+  End Function
+
+  Private Sub Register(authName As String, authValue As String)
+    If authName = "" Then mTries = 0
+    mConn.Send(NewRegister(If(mLoggingOut, 0, Expires), authName, authValue))
+    mDeadline = System.Microseconds + ResponseTimeoutMs * 1000.0
+  End Sub
+
+  Private Sub OnMessage(sender As SipConnection, m As SipMessage)
+    If m.IsResponse Then
+      If m.CSeqMethod = "REGISTER" And m.Header("Call-ID") = mCallId And m.CSeqNumber = mSequence Then OnRegisterResponse(m)
+      If m.CSeqMethod <> "REGISTER" Then RaiseEvent ResponseReceived(m)
+      Return
+    End If
+    If m.Method = "ACK" Then Return
+    If m.Method = "OPTIONS" Then
+      Send(m.NewResponse(200, "OK"))
+    ElseIf Not (RaiseEvent RequestReceived(m)) Then
+      Send(m.NewResponse(480, "Temporarily Unavailable"))
+    End If
+  End Sub
+
+  Private Sub OnRegisterResponse(m As SipMessage)
+    If m.StatusCode < 200 Then Return
+    mDeadline = 0
+    Select Case m.StatusCode
+    Case 200
+      If mLoggingOut Then
+        mLoggingOut = False
+        Return
+      End If
+      Dim granted As Integer = GrantedSeconds(m)
+      mFailures = 0
+      LastError = ""
+      Dim t As Double = System.Microseconds
+      mRenewAt = t + Max(1.0, Min(granted / 2.0, MaxRenewSeconds)) * 1000000.0
+      mKeepAliveAt = t + KeepAliveSeconds * 1000000.0
+      SetState("registered")
+    Case 401, 407
+      Dim ask As String = "WWW-Authenticate"
+      Dim reply As String = "Authorization"
+      If m.StatusCode = 407 Then
+        ask = "Proxy-Authenticate"
+        reply = "Proxy-Authorization"
+      End If
+      Dim challenge As String
+      For Each c As String In m.Headers(ask)
+        If challenge = "" And SipDigest.Supported(c) Then challenge = c
+      Next
+      Dim stale As Boolean = SipDigest.Field(challenge, "stale").Lowercase = "true"
+      mTries = mTries + 1
+      If challenge = "" Then
+        Refuse("Der Server verlangt ein unbekanntes Anmeldeverfahren.")
+      ElseIf mTries = 1 Or (stale And mTries < 4) Then
+        Register(reply, SipDigest.Answer(challenge, "REGISTER", "sip:" + Domain, User, Password))
+      Else
+        Refuse("SIP-ID oder Passwort ist falsch.")
+      End If
+    Case 403, 404
+      Refuse("Der Server lehnt die Anmeldung ab (" + Str(m.StatusCode) + " " + m.Reason + ").")
+    Case 423
+      Dim least As Integer = Val(m.Header("Min-Expires"))
+      If least > Expires And least <= 86400 Then
+        Expires = least
+        Register("", "")
+      Else
+        Again("Anmeldedauer abgelehnt")
+      End If
+    Case Else
+      Again("Server meldet " + Str(m.StatusCode) + " " + m.Reason)
+    End Select
+  End Sub
+
+  Private Function GrantedSeconds(m As SipMessage) As Integer
+    ' The response lists all devices of the account; ours is the one with our address.
+    Dim mine As String = User + "@" + mConn.LocalAddress + ":"
+    For Each h As String In m.Headers("Contact")
+      For Each c As String In h.Split(",")
+        If c.IndexOf(mine) >= 0 Then
+          Dim s As String = SipMessage.Parameter(c, "expires")
+          If Val(s) > 0 Then Return Val(s)
+        End If
+      Next
+    Next
+    If Val(m.Header("Expires")) > 0 Then Return Val(m.Header("Expires"))
+    Return Expires
+  End Function
+
+  Private Sub Refuse(reason As String)
+    ' Trying on with wrong credentials would only get the account locked.
+    LastError = reason
+    Drop
+    RaiseEvent Log("SIP: " + reason)
+    SetState("refused")
+  End Sub
+
+  Private Sub SetState(s As String)
+    If mState = s Then Return
+    mState = s
+    RaiseEvent Log("SIP: " + s)
+    RaiseEvent StateChanged
+  End Sub
+
+  Shared Function Token(bytes As Integer) As String
+    Return EncodeHex(Crypto.GenerateRandomBytes(bytes)).Lowercase
+  End Function
+
+  Private Shared Function ValidName(s As String) As Boolean
+    If s = "" Then Return False
+    For i As Integer = 0 To s.Length - 1
+      If "abcdefghijklmnopqrstuvwxyz0123456789.-_+".IndexOf(s.Middle(i, 1).Lowercase) < 0 Then Return False
+    Next
+    Return True
+  End Function
+End Class

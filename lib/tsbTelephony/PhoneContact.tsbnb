@@ -1,0 +1,94 @@
+Class PhoneContact
+  ' One entry of the phone's contact list.
+
+  Property Name As String
+  Property Organization As String
+  ' Numbers as they are stored in the phone, and what each one is ("Mobil", "Arbeit", …).
+  Property Numbers() As String
+  Property Labels() As String
+  Private Property mKeys() As String
+
+  Sub AddNumber(number As String, label As String)
+    Dim n As String = number.Trim
+    Dim key As String = NumberKey(n)
+    ' (phones often hold the same number twice: typed and synchronised)
+    If key = "" Or HasNumber(key) Then Return
+    Numbers.Add(n)
+    Labels.Add(label)
+    mKeys.Add(key)
+  End Sub
+
+  ' Name for lists: the name, else the organization, else the first number.
+  Computed DisplayName As String
+    Get
+      If Name <> "" Then Return Name
+      If Organization <> "" Then Return Organization
+      If Numbers.Count > 0 Then Return Numbers(0)
+      Return ""
+    End Get
+  End Computed
+
+  Function HasNumber(key As String) As Boolean
+    ' key: from NumberKey
+    For Each k As String In mKeys
+      If SameNumber(k, key) Then Return True
+    Next
+    Return False
+  End Function
+
+  Function Matches(search As String) As Boolean
+    ' Every word must occur in the name or organization; digits are also found in the numbers.
+    Dim hay As String = (Name + " " + Organization).Lowercase
+    Dim ok As Boolean = True
+    For Each w As String In search.Lowercase.Split(" ")
+      If w <> "" And hay.IndexOf(w) < 0 Then ok = False
+    Next
+    If ok Then Return True
+    Dim digits As String = NumberKey(search)
+    If digits.Length < 3 Then Return False
+    ' "0171" also finds "+49171…"
+    If digits.BeginsWith("0") Or digits.BeginsWith("+") Then digits = digits.Middle(1)
+    For Each k As String In mKeys
+      If k.IndexOf(digits) >= 0 Then Return True
+    Next
+    Return False
+  End Function
+
+  Shared Function NumberKey(number As String) As String
+    ' Only digits, * and #, with a leading "+" for international numbers:
+    ' "0049 171 …", "+49 (0) 171 …" → "+49171…". "" for anything with letters.
+    Dim s As String = number.ReplaceAll("(0)", "")
+    Dim result As String
+    For i As Integer = 0 To s.Length - 1
+      Dim ch As String = s.Middle(i, 1)
+      If "0123456789*#".IndexOf(ch) >= 0 Then
+        result = result + ch
+      ElseIf ch = "+" And result = "" Then
+        result = "+"
+      ElseIf " -/().".IndexOf(ch) < 0 And ch <> Chr(160) Then
+        Return ""
+      End If
+    Next
+    If result.BeginsWith("00") Then result = "+" + result.Middle(2)
+    If result = "+" Then Return ""
+    Return result
+  End Function
+
+  Shared Function SameNumber(a As String, b As String) As Boolean
+    ' Compares two NumberKeys. "+49171…" and "0171…" are the same when the international one
+    ' is the national one behind a country code of 1 to 3 digits.
+    If a = "" Or b = "" Then Return False
+    If a = b Then Return True
+    Dim intl As String = a
+    Dim nat As String = b
+    If Not intl.BeginsWith("+") Then
+      intl = b
+      nat = a
+    End If
+    If Not intl.BeginsWith("+") Or Not nat.BeginsWith("0") Then Return False
+    nat = nat.Middle(1)
+    If nat.Length < 6 Then Return False
+    Dim cc As Integer = intl.Length - 1 - nat.Length
+    Return cc >= 1 And cc <= 3 And intl.EndsWith(nat)
+  End Function
+End Class

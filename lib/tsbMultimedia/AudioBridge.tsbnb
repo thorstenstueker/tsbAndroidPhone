@@ -16,11 +16,11 @@ Class AudioBridge
   Property StreamName As String = "Bridge"
   Property MediaRole As String = "phone"
   ' Wanted buffering of the output in ms.
-  Property LatencyMs As Integer = 60
+  Property LatencyMs As Integer = 15
   ' Delay that may pile up in the bridge before audio is dropped (clock drift).
-  Property MaxDelayMs As Integer = 150
+  Property MaxDelayMs As Integer = 40
   ' Size of the pieces read from the input in ms.
-  Property FragmentMs As Integer = 10
+  Property FragmentMs As Integer = 5
   Property LastError As String
 
   Private Property mIn As AudioInput

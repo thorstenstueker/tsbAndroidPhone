@@ -1,0 +1,77 @@
+Module G711
+  ' The telephone codec: 8000 samples per second, 8 bits each. A-law (Europe, RTP type 8)
+  ' and µ-law (North America, RTP type 0).
+
+  Protected Const PCMU As Integer = 0
+  Protected Const PCMA As Integer = 8
+
+  Protected Function Encode(buf As AudioBuffer, payloadType As Integer) As String
+    ' buf: 8000 Hz mono
+    Dim n As Integer = buf.FrameCount
+    Dim out As New MemoryBlock(n)
+    Dim d As MemoryBlock = buf.Data
+    For i As Integer = 0 To n - 1
+      Dim v As Integer = d.Int16Value(i * 2)
+      If payloadType = PCMA Then
+        out.UInt8Value(i) = LinearToALaw(v)
+      Else
+        out.UInt8Value(i) = LinearToMuLaw(v)
+      End If
+    Next
+    Return out.StringValue(0, n)
+  End Function
+
+  Protected Function Decode(data As String, payloadType As Integer) As AudioBuffer
+    Dim n As Integer = LenB(data)
+    Dim src As New MemoryBlock(n)
+    src.StringValue(0, n) = data
+    Dim buf As New AudioBuffer(8000, 1, n)
+    Dim d As MemoryBlock = buf.Data
+    For i As Integer = 0 To n - 1
+      If payloadType = PCMA Then
+        d.Int16Value(i * 2) = WaveFile.ALawToLinear(src.UInt8Value(i))
+      Else
+        d.Int16Value(i * 2) = WaveFile.MuLawToLinear(src.UInt8Value(i))
+      End If
+    Next
+    Return buf
+  End Function
+
+  Protected Function LinearToALaw(sample As Integer) As Integer
+    Dim sign As Integer = &h80
+    Dim v As Integer = sample
+    If v < 0 Then
+      sign = 0
+      v = -v - 1
+    End If
+    v = v \ 16
+    Dim code As Integer
+    If v < 32 Then
+      code = v
+    Else
+      Dim exponent As Integer = 1
+      While v > 31
+        v = v \ 2
+        exponent = exponent + 1
+      Wend
+      code = exponent * 16 + v Mod 16
+    End If
+    Return (code Or sign) Xor &h55
+  End Function
+
+  Protected Function LinearToMuLaw(sample As Integer) As Integer
+    Dim sign As Integer
+    Dim v As Integer = sample
+    If v < 0 Then
+      sign = &h80
+      v = -v
+    End If
+    v = Min(v, 32635) + 132
+    Dim exponent As Integer
+    While v > 255
+      v = v \ 2
+      exponent = exponent + 1
+    Wend
+    Return 255 - (sign Or (exponent * 16) Or ((v \ 8) Mod 16))
+  End Function
+End Module

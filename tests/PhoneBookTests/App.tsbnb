@@ -1,0 +1,93 @@
+Class App Inherits ConsoleApplication
+  ' phonebooktests                tests against mock_obex.py (see run-tests.sh)
+  ' phonebooktests --phone ADDR   reads a real phone; prints only counts, no contacts
+  Property Passed As Integer
+  Property Failed As Integer
+  Property Result As String
+
+  Handles Function Run(args() As String) As Integer
+    Dim b As New PhoneBook
+    AddHandler b.Loaded, AddressOf OnLoaded
+    AddHandler b.Failed, AddressOf OnFailed
+    If args.Count > 2 And args(1) = "--phone" Then
+      Dim t0 As Double = System.Microseconds
+      RunDownload(b, args(2), 95000)
+      Dim nums As Integer
+      For Each c As PhoneContact In b.Search("")
+        nums = nums + c.Numbers.Count
+      Next
+      Print Result + ", numbers: " + Str(nums) + ", " + Format((System.Microseconds - t0) / 1000000, "0.0") + " s"
+      Return If(b.Count > 0, 0, 1)
+    End If
+    TestNumbers
+    RunDownload(b, "11:22:33:44:55:66", 5000)
+    Check(Result = "loaded 3", "contacts with numbers are loaded", Result)
+    If b.Count = 3 Then
+      Dim l() As PhoneContact = b.Search("")
+      Check(l(0).Name = "Anna Berg", "name from N, sorted first", l(0).Name)
+      Check(l(1).Name = "Jürgen Groß", "quoted-printable over two lines", l(1).Name)
+      Check(l(2).Name = "Zoë Älter, Dr.", "escaped comma and umlauts", l(2).Name)
+      Check(l(2).Organization = "Muster; Söhne", "organization", l(2).Organization)
+      Check(l(2).Numbers.Count = 2, "same number twice is one number", Str(l(2).Numbers.Count))
+      Check(l(2).Labels(0) = "Mobil" And l(2).Labels(1) = "Arbeit" And l(0).Labels(0) = "Privat" And l(1).Labels(0) = "Mobil", "labels")
+      Check(b.NameFor("+49305550123") = "Anna Berg", "folded number, 0049", l(0).Numbers(0))
+    End If
+    Check(b.NameFor("01711234567") = "Zoë Älter, Dr.", "national number finds contact")
+    Check(b.NameFor("+4952639381150") = "Zoë Älter, Dr.", "international number finds national entry")
+    Check(b.NameFor("01711234568") = "" And b.NameFor("") = "", "unknown and withheld numbers")
+    Check(b.Search("älter zoë").Count = 1 And b.Search("söhne").Count = 1 And b.Search("0171").Count = 1 And b.Search("xyz").Count = 0, "search")
+    Check(b.Address = "11:22:33:44:55:66" And Not b.IsBusy, "address, not busy")
+    ' copy on disk
+    Dim f As FolderItem = SpecialFolder.Temporary.Child("tsbphonebook-test.json")
+    Check(b.Save(f), "Save", b.LastError)
+    Check((f.Permissions And &o777) = &o600, "file is private", Str(f.Permissions))
+    Dim c2 As New PhoneBook
+    Check(c2.Load(f) And c2.Count = 3 And c2.NameFor("01711234567") = "Zoë Älter, Dr." And c2.UpdatedAt <> Nil, "Load", c2.LastError)
+    f.Delete
+    ' errors keep the old contacts
+    RunDownload(b, "00:00:00:00:00:01", 5000)
+    Check(Result.BeginsWith("failed") And b.Count = 3, "refused access is reported", Result)
+    RunDownload(b, "00:00:00:00:00:02", 5000)
+    Check(Result.BeginsWith("failed") And b.Count = 3, "broken transfer is reported", Result)
+    Print ""
+    Print "passed: " + Str(Passed) + "  failed: " + Str(Failed)
+    Return If(Failed > 0, 1, 0)
+  End Function
+
+  Sub TestNumbers()
+    Check(PhoneContact.NumberKey("+49 (0) 171-123") = "+49171123", "key of +49 (0)")
+    Check(PhoneContact.NumberKey("0049 171") = "+49171", "key of 0049")
+    Check(PhoneContact.SameNumber("+49171123456", "0171123456"), "+49… = 0…")
+    Check(Not PhoneContact.SameNumber("+49171123456", "0172123456"), "different numbers")
+    Check(Not PhoneContact.SameNumber("+49171123456", "+43171123456"), "different countries")
+    Check(Not PhoneContact.SameNumber("+493012345", "02345"), "short numbers are not guessed")
+  End Sub
+
+  Sub RunDownload(b As PhoneBook, address As String, ms As Integer)
+    Result = ""
+    If Not b.Download(address) Then Result = "failed to start: " + b.LastError
+    Dim t0 As Double = System.Microseconds
+    While Result = "" And System.Microseconds - t0 < ms * 1000.0
+      App.DoEvents(10)
+    Wend
+    If Result = "" Then Result = "no event"
+  End Sub
+
+  Sub OnLoaded(sender As PhoneBook, count As Integer)
+    Result = "loaded " + Str(count)
+  End Sub
+
+  Sub OnFailed(sender As PhoneBook, message As String)
+    Result = "failed: " + message
+  End Sub
+
+  Sub Check(ok As Boolean, name As String, detail As String = "")
+    If ok Then
+      Passed = Passed + 1
+      Print "  ok    " + name
+    Else
+      Failed = Failed + 1
+      Print "  FAIL  " + name + "  " + detail
+    End If
+  End Sub
+End Class

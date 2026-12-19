@@ -1,0 +1,138 @@
+Class SrtpStream
+  ' Encrypts or decrypts the RTP packets of one direction (RFC 3711, AES_CM_128_HMAC_SHA1_80).
+  ' Use one object for sending and another one for receiving.
+
+  Const kTagBytes As Integer = 10
+  Protected Const kWindow As Integer = 64
+
+  Private Property mCipher As Aes128
+  Private Property mAuthKey As String
+  Private Property mSalt As MemoryBlock
+  ' rollover counter and highest sequence number; -1: nothing yet
+  Private Property mRoc As Integer
+  Private Property mHighest As Integer = -1
+  Private Property mSsrc As String
+  Private Property mSeen() As Integer
+
+  Sub Constructor(keyAndSalt As String)
+    ' keyAndSalt: 16 bytes master key and 14 bytes master salt ("inline:" of a=crypto).
+    If LenB(keyAndSalt) <> 30 Then Raise New InvalidArgumentException("SRTP: key and salt must have 30 bytes")
+    Dim master As New Aes128(LeftB(keyAndSalt, 16))
+    Dim salt As String = MidB(keyAndSalt, 17)
+    mCipher = New Aes128(Derive(master, salt, 0, 16))
+    mAuthKey = Derive(master, salt, 1, 20)
+    Dim s As String = Derive(master, salt, 2, 14)
+    mSalt = New MemoryBlock(16)
+    mSalt.StringValue(0, 14) = s
+  End Sub
+
+  Shared Function Derive(master As Aes128, salt As String, label As Integer, bytes As Integer) As String
+    ' Key derivation (4.3.1) with key derivation rate 0.
+    Dim iv As New MemoryBlock(16)
+    iv.StringValue(0, 14) = salt
+    iv.UInt8Value(7) = iv.UInt8Value(7) Xor label
+    Dim out As New MemoryBlock(bytes)
+    master.CounterMode(iv, out, 0, bytes)
+    Return out.StringValue(0, bytes)
+  End Function
+
+  Function Protect(packet As String) As String
+    ' Complete RTP packet → SRTP packet.
+    Dim seq As Integer = SequenceOf(packet)
+    If mHighest >= 0 And seq < mHighest And mHighest - seq > 32768 Then mRoc = mRoc + 1
+    mHighest = seq
+    Dim s As String = Crypted(packet, LenB(packet), mRoc)
+    Return s + Tag(s, mRoc)
+  End Function
+
+  Function Unprotect(packet As String) As String
+    ' SRTP packet → RTP packet; "" for forged, damaged or repeated packets.
+    Dim n As Integer = LenB(packet) - kTagBytes
+    If n < 12 Or HeaderLength(packet) > n Then Return ""
+    Dim seq As Integer = SequenceOf(packet)
+    Dim ssrc As String = MidB(packet, 9, 4)
+    Dim fresh As Boolean = (ssrc <> mSsrc)
+    Dim roc As Integer = If(fresh, 0, mRoc)
+    If Not fresh Then
+      ' which round of the 16-bit sequence number is meant (3.3.1)
+      If mHighest < 32768 Then
+        If seq - mHighest > 32768 Then roc = roc - 1
+      ElseIf mHighest - 32768 > seq Then
+        roc = roc + 1
+      End If
+      If roc < 0 Then Return ""
+    End If
+    Dim body As String = LeftB(packet, n)
+    If Not SameBytes(Tag(body, roc), MidB(packet, n + 1)) Then Return ""
+    ' genuine from here on
+    Dim index As Integer = roc * 65536 + seq
+    If fresh Then
+      mSsrc = ssrc
+      mSeen.RemoveAll
+      mHighest = seq
+      mRoc = roc
+    Else
+      Dim top As Integer = mRoc * 65536 + mHighest
+      If index <= top - kWindow Or mSeen.IndexOf(index) >= 0 Then Return ""
+      If index > top Then
+        mRoc = roc
+        mHighest = seq
+      End If
+    End If
+    mSeen.Add(index)
+    If mSeen.Count > kWindow * 2 Then mSeen.RemoveAt(0)
+    Return Crypted(body, n, roc)
+  End Function
+
+  Shared Function HeaderLength(packet As String) As Integer
+    ' RTP header with contributing sources and extension; a large number if damaged.
+    If LenB(packet) < 12 Then Return 65536
+    Dim first As Integer = AscB(LeftB(packet, 1))
+    If first \ 64 <> 2 Then Return 65536
+    Dim n As Integer = 12 + (first Mod 16) * 4
+    If (first \ 16) Mod 2 = 1 Then
+      If LenB(packet) < n + 4 Then Return 65536
+      n = n + 4 + 4 * (AscB(MidB(packet, n + 3, 1)) * 256 + AscB(MidB(packet, n + 4, 1)))
+    End If
+    Return n
+  End Function
+
+  Shared Function SequenceOf(packet As String) As Integer
+    Return AscB(MidB(packet, 3, 1)) * 256 + AscB(MidB(packet, 4, 1))
+  End Function
+
+  Private Function Crypted(packet As String, n As Integer, roc As Integer) As String
+    Dim data As New MemoryBlock(n)
+    data.StringValue(0, n) = packet
+    Dim iv As New MemoryBlock(16)
+    iv.StringValue(0, 16) = mSalt.StringValue(0, 16)
+    For i As Integer = 0 To 3
+      iv.UInt8Value(4 + i) = iv.UInt8Value(4 + i) Xor data.UInt8Value(8 + i)
+    Next
+    Dim index As Integer = roc * 65536 + SequenceOf(packet)
+    For i As Integer = 13 To 8 Step -1
+      iv.UInt8Value(i) = iv.UInt8Value(i) Xor (index Mod 256)
+      index = index \ 256
+    Next
+    Dim head As Integer = HeaderLength(packet)
+    If head < n Then mCipher.CounterMode(iv, data, head, n - head)
+    Return data.StringValue(0, n)
+  End Function
+
+  Private Function Tag(body As String, roc As Integer) As String
+    Dim r As New MemoryBlock(4)
+    r.LittleEndian = False
+    r.UInt32Value(0) = roc
+    Return LeftB(Crypto.HMAC(mAuthKey, body + r.StringValue(0, 4), Crypto.Algorithm.SHA1), kTagBytes)
+  End Function
+
+  Private Shared Function SameBytes(a As String, b As String) As Boolean
+    ' Takes the same time wherever the difference is.
+    If LenB(a) <> LenB(b) Then Return False
+    Dim diff As Integer
+    For i As Integer = 1 To LenB(a)
+      diff = diff Or (AscB(MidB(a, i, 1)) Xor AscB(MidB(b, i, 1)))
+    Next
+    Return diff = 0
+  End Function
+End Class

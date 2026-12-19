@@ -1,0 +1,329 @@
+Class App Inherits ConsoleApplication
+  Property Passed As Integer
+  Property Failed As Integer
+
+  Handles Function Run(args() As String) As Integer
+    If args.Count > 3 And args(3) = "calls" Then Return TestCalls(Val(args(1)), New FolderItem(args(2)))
+    TestDigest
+    TestMessages
+    TestCrypto
+    TestG711
+    TestSdp
+    TestRtp
+    Dim port As Integer = Val(args(1))
+    Dim cert As New FolderItem(args(2))
+    ' all at the same time
+    Dim good As SipAccount = Account("good", port, cert)
+    Dim sha As SipAccount = Account("sha", port, cert)
+    Dim drop As SipAccount = Account("drop", port, cert)
+    Dim minexp As SipAccount = Account("minexp", port, cert)
+    Dim silent As SipAccount = Account("silent", port, cert)
+    Dim wrong As SipAccount = Account("wrong", port, cert)
+    wrong.Password = "falsch"
+    Dim nobody As SipAccount = Account("nobody", 1, cert)
+    Dim foreign As SipAccount = Account("foreign", port, Nil)
+    For Each a As SipAccount In Array(good, sha, drop, minexp, silent, wrong, nobody, foreign)
+      Check(a.Start, "Start " + a.User, a.LastError)
+    Next
+    Wait(4500)
+    Check(good.IsRegistered, "registered and renewed", good.State + " " + good.LastError)
+    Check(sha.IsRegistered, "SHA-256", sha.State + " " + sha.LastError)
+    Check(drop.IsRegistered, "connected again after a lost connection", drop.State + " " + drop.LastError)
+    Check(minexp.IsRegistered And minexp.Expires = 900, "longer duration accepted (423)", minexp.State)
+    Check(silent.IsRegistered, "connected again after no answer", silent.State + " " + silent.LastError)
+    Check(wrong.State = "refused" And wrong.LastError.IndexOf("Passwort") > 0, "wrong password", wrong.State)
+    Check(nobody.State = "waiting" Or nobody.State = "connecting", "server not there: keeps trying", nobody.State)
+    Check(Not foreign.IsRegistered And foreign.State <> "registering", "unknown certificate", foreign.State + " " + foreign.LastError)
+    good.Stop
+    Check(good.State = "offline", "Stop")
+    For Each a As SipAccount In Array(sha, drop, minexp, silent, wrong, nobody, foreign)
+      a.Stop
+    Next
+    Dim bad As New SipAccount
+    bad.User = "a" + Chr(13) + Chr(10) + "X: y"
+    bad.Password = "p"
+    Check(Not bad.Start, "line break in the user name refused")
+    Print ""
+    Print "passed: " + Str(Passed) + "  failed: " + Str(Failed)
+    Return If(Failed > 0, 1, 0)
+  End Function
+
+  Function Account(user As String, port As Integer, cert As FolderItem) As SipAccount
+    Dim a As New SipAccount
+    a.Server = "localhost"
+    a.Port = port
+    a.CertificateFile = cert
+    a.User = user
+    a.Password = "geheim"
+    a.RetryMs = 300
+    a.ResponseTimeoutMs = 1500
+    a.KeepAliveSeconds = 1
+    Return a
+  End Function
+
+  Sub TestDigest()
+    ' example of RFC 2617, section 3.5
+    Dim c As String = "Digest realm=""testrealm@host.com"", qop=""auth,auth-int"", nonce=""dcd98b7102dd2f0e8b11d0f600bfb0c093"", opaque=""5ccc069c403ebaf9f0171e9517f40e41"""
+    Dim a As String = SipDigest.Answer(c, "GET", "/dir/index.html", "Mufasa", "Circle Of Life", "0a4f113b")
+    Check(SipDigest.Field(a, "response") = "6629fae49393a05397450978507c4ef1", "RFC 2617 example", a)
+    ' example of RFC 7616, section 3.9.1
+    c = "Digest realm=""http-auth@example.org"", qop=""auth, auth-int"", algorithm=SHA-256, nonce=""7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v"", opaque=""FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS"""
+    a = SipDigest.Answer(c, "GET", "/dir/index.html", "Mufasa", "Circle of Life", "f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ")
+    Check(SipDigest.Field(a, "response") = "753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1", "RFC 7616 example (SHA-256)", a)
+    Check(Not SipDigest.Supported("Basic realm=""x"""), "Basic is refused")
+  End Sub
+
+  Sub TestMessages()
+    Dim nl As String = Chr(13) + Chr(10)
+    Dim broken As Boolean
+    Dim two As String = "SIP/2.0 200 OK" + nl + "cseq: 4 INVITE" + nl + "l: 4" + nl + nl + "üü" + "BYE sip:a SIP/2.0" + nl + "Subject: a" + nl + " b" + nl + nl
+    Dim m As SipMessage = SipMessage.TakeFrom(two, broken)
+    Check(m <> Nil And m.StatusCode = 200 And LenB(m.Body) = 4 And m.CSeqNumber = 4 And m.CSeqMethod = "INVITE", "response with body, length in bytes")
+    m = SipMessage.TakeFrom(two, broken)
+    Check(m <> Nil And m.Method = "BYE" And m.Header("subject") = "a b" And two = "", "second message, folded header")
+    Dim junk As String = "GET / HTTP/1.1" + nl + nl
+    Check(SipMessage.TakeFrom(junk, broken) = Nil And broken, "other protocols are refused")
+    Dim part As String = "SIP/2.0 200 OK" + nl + "Content-Length: 9" + nl + nl + "abc"
+    Check(SipMessage.TakeFrom(part, broken) = Nil And Not broken, "waits for the rest")
+  End Sub
+
+  Function Hex(s As String) As String
+    Return EncodeHex(s).Lowercase
+  End Function
+
+  Sub TestCrypto()
+    ' FIPS 197, appendix C.1
+    Dim a As New Aes128(DecodeHex("000102030405060708090a0b0c0d0e0f"))
+    Dim b As New MemoryBlock(16)
+    b.StringValue(0, 16) = DecodeHex("00112233445566778899aabbccddeeff")
+    a.EncryptBlock(b, b, 0)
+    Check(Hex(b.StringValue(0, 16)) = "69c4e0d86a7b0430d8cdb78070b4c55a", "AES: FIPS 197 C.1", Hex(b.StringValue(0, 16)))
+    ' RFC 3711, B.3
+    Dim m As New Aes128(DecodeHex("E1F97A0D3E018BE0D64FA32C06DE4139"))
+    Dim salt As String = DecodeHex("0EC675AD498AFEEBB6960B3AABE6")
+    Check(Hex(SrtpStream.Derive(m, salt, 0, 16)) = "c61e7a93744f39ee10734afe3ff7a087", "SRTP: cipher key, RFC 3711 B.3")
+    Check(Hex(SrtpStream.Derive(m, salt, 2, 14)) = "30cbbc08863d8c85d49db34a9ae1", "SRTP: salt, RFC 3711 B.3")
+    Check(Hex(SrtpStream.Derive(m, salt, 1, 20)) = "cebe321f6ff7716b6fd4ab49af256a156d38baa4", "SRTP: authentication key, RFC 3711 B.3")
+    ' test packet of libsrtp
+    Dim key As String = DecodeHex("E1F97A0D3E018BE0D64FA32C06DE41390EC675AD498AFEEBB6960B3AABE6")
+    Dim plain As String = DecodeHex("800f1234decafbadcafebabeabababababababababababababababab")
+    Dim want As String = "800f1234decafbadcafebabe4e55dc4ce79978d88ca4d215949d2402b78d6acc99ea179b8dbb"
+    Dim s As New SrtpStream(key)
+    Dim p As String = s.Protect(plain)
+    Check(Hex(p) = want, "SRTP: packet of libsrtp's test", Hex(p))
+    Dim r As New SrtpStream(key)
+    Check(r.Unprotect(p) = plain, "SRTP: decrypted again")
+    Check(r.Unprotect(p) = "", "SRTP: repeated packet refused")
+    Dim r2 As New SrtpStream(key)
+    Check(r2.Unprotect(LeftB(p, 20) + "x" + MidB(p, 22)) = "", "SRTP: changed packet refused")
+    ' sequence number runs over, two packets swapped around it
+    Dim tx As New SrtpStream(key)
+    Dim rx As New SrtpStream(key)
+    Dim q() As String
+    For Each seq As String In Array("fffe", "ffff", "0000", "0001")
+      q.Add(tx.Protect(DecodeHex("8008" + seq + "0000000000000001") + "abc"))
+    Next
+    Dim ok As Boolean = rx.Unprotect(q(0)) <> "" And rx.Unprotect(q(2)) <> "" And rx.Unprotect(q(1)) <> "" And rx.Unprotect(q(3)) <> ""
+    Check(ok, "SRTP: sequence number runs over")
+  End Sub
+
+  Sub TestG711()
+    Dim okA, okU As Boolean
+    okA = True
+    okU = True
+    For i As Integer = 0 To 255
+      If G711.LinearToALaw(WaveFile.ALawToLinear(i)) <> i Then okA = False
+      ' (µ-law has two zeros)
+      If G711.LinearToMuLaw(WaveFile.MuLawToLinear(i)) <> i And i <> 127 Then okU = False
+    Next
+    Check(okA, "A-law: all 256 codes come back")
+    Check(okU, "µ-law: all codes come back")
+    Check(G711.LinearToALaw(32767) = &hAA And G711.LinearToALaw(-32768) = &h2A And G711.LinearToMuLaw(32767) = &h80 And G711.LinearToMuLaw(-32768) = 0, "loudest samples")
+  End Sub
+
+  Sub TestSdp()
+    Dim l As SdpMedia = SdpMedia.NewLocal("10.0.0.5", 20002)
+    Dim m As SdpMedia = SdpMedia.Parse(l.ToString(1))
+    Check(m <> Nil And m.Address = "10.0.0.5" And m.Port = 20002 And m.Key = l.Key And m.Codecs.Count = 2 And m.DtmfType = 101, "SDP: own description")
+    Dim nl As String = Chr(13) + Chr(10)
+    m = SdpMedia.Parse("v=0" + nl + "c=IN IP4 1.2.3.4" + nl + "m=audio 15000 RTP/SAVP 9 0 8 96" + nl + "c=IN IP4 5.6.7.8" + nl + "a=crypto:1 AES_CM_128_HMAC_SHA1_32 inline:xx" + nl + "a=crypto:2 " + SdpMedia.kSuite + " inline:" + EncodeBase64(l.Key, 0) + "|2^31" + nl + "a=rtpmap:96 telephone-event/8000" + nl + "a=sendonly" + nl + "m=video 1 RTP/AVP 8" + nl + "c=IN IP4 9.9.9.9" + nl)
+    Check(m.Address = "5.6.7.8" And m.Codecs(0) = 0 And m.CryptoTag = "2" And m.Key = l.Key And m.DtmfType = 96 And m.Direction = "sendonly", "SDP: second crypto line, hold, video ignored")
+    m = SdpMedia.Parse("m=audio 15000 RTP/AVP 8" + nl)
+    Check(m <> Nil And m.Key = "", "SDP: unencrypted offer has no key")
+  End Sub
+
+  Property Heard As AudioBuffer
+
+  Sub OnHeard(sender As RtpSession, buf As AudioBuffer)
+    Heard.Append(buf)
+  End Sub
+
+  Sub TestRtp()
+    ' two sessions talk to each other on this computer
+    Dim ka As String = Crypto.GenerateRandomBytes(30)
+    Dim kb As String = Crypto.GenerateRandomBytes(30)
+    Dim a As New RtpSession(ka)
+    Dim b As New RtpSession(kb)
+    Dim ma As New SdpMedia
+    ma.Address = "127.0.0.1"
+    ma.Port = a.Open
+    ma.Key = ka
+    ma.Codecs.Add(8)
+    Dim mb As New SdpMedia
+    mb.Address = "127.0.0.1"
+    mb.Port = b.Open
+    mb.Key = kb
+    mb.Codecs.Add(8)
+    a.SetRemote(mb)
+    b.SetRemote(ma)
+    Heard = New AudioBuffer(8000, 1, 0)
+    AddHandler b.AudioReceived, AddressOf OnHeard
+    Dim tone As AudioBuffer = ToneGenerator.Sine(425, 400, 8000, 0.5)
+    Dim t0 As Double = System.Microseconds
+    a.SendAudio(tone)
+    Dim perPacket As Double = (System.Microseconds - t0) / 20000
+    Wait(150)
+    Check(Heard.FrameCount = tone.FrameCount And b.PacketsLost = 0 And b.PacketsRefused = 0, "RTP: 20 packets arrive", Str(b.PacketsReceived))
+    Dim worst As Integer
+    For i As Integer = 0 To Min(Heard.FrameCount, tone.FrameCount) - 1
+      worst = Max(worst, Abs(Heard.SampleAt(i) - tone.SampleAt(i)))
+    Next
+    Check(worst <= 512, "RTP: same sound (A-law precision)", Str(worst))
+    Check(perPacket < 5, "RTP: fast enough (" + Format(perPacket, "0.00") + " ms per packet of 20 ms)")
+    RemoveHandler b.AudioReceived, AddressOf OnHeard
+    a.Close
+    b.Close
+  End Sub
+
+  ' ── calls against mock_pbx.py ──
+
+  Property Phone As SipPhone
+  Property Auto As Boolean
+  Property EndText As String
+
+  Sub OnAdded(sender As SipPhone, c As SipCall)
+    If c.IsRinging And Auto Then Call c.Answer
+  End Sub
+
+  Sub OnMedia(sender As SipPhone, c As SipCall)
+    Heard = New AudioBuffer(8000, 1, 0)
+    AddHandler c.Media.AudioReceived, AddressOf OnHeard
+  End Sub
+
+  Sub OnRemoved(sender As SipPhone, c As SipCall)
+    EndText = "ended " + c.EndReason
+  End Sub
+
+  Function WaitState(state As String, ms As Integer) As Boolean
+    Dim t0 As Double = System.Microseconds
+    While System.Microseconds - t0 < ms * 1000.0
+      If state = "" And Phone.CurrentCall = Nil Then Return True
+      If Phone.CurrentCall <> Nil Then
+        If Phone.CurrentCall.State = state Then Return True
+      End If
+      App.DoEvents(2)
+    Wend
+    Return False
+  End Function
+
+  Function Strength(b As AudioBuffer, f As Double, start As Integer, n As Integer) As Double
+    ' Amplitude of one frequency, 0 … 1.
+    If b.FrameCount < start + n Then Return 0
+    Dim re, im As Double
+    For i As Integer = 0 To n - 1
+      Dim w As Double = 6.28318530717959 * f * i / 8000
+      re = re + b.SampleAt(start + i) * Cos(w)
+      im = im + b.SampleAt(start + i) * Sin(w)
+    Next
+    Return 2 * Sqrt(re * re + im * im) / n / 32768
+  End Function
+
+  Function TestCalls(port As Integer, cert As FolderItem) As Integer
+    Check(SipPhone.DialString("+49 (5263) 938-11") = "0049526393811" And SipPhone.DialString("12;x") = "" And SipPhone.DialString("*31#") = "*31%23", "dialled numbers")
+    Dim a As SipAccount = Account("line", port, cert)
+    Phone = New SipPhone(a)
+    AddHandler Phone.CallAdded, AddressOf OnAdded
+    AddHandler Phone.CallRemoved, AddressOf OnRemoved
+    AddHandler Phone.MediaStarted, AddressOf OnMedia
+    Check(Not Phone.Dial("10000"), "no call before the login", Phone.LastError)
+    Call a.Start
+    Dim t0 As Double = System.Microseconds
+    While Not a.IsRegistered And System.Microseconds - t0 < 3000000
+      App.DoEvents(5)
+    Wend
+    Check(a.IsRegistered, "registered", a.LastError)
+    ' echo call
+    Check(Phone.Dial("10000"), "Dial", Phone.LastError)
+    Check(WaitState("active", 3000), "call is answered (after the password)", EndText)
+    Dim c As SipCall = Phone.CurrentCall
+    If c = Nil Then Return 1
+    Dim tone As AudioBuffer = ToneGenerator.Sine(600, 1200, 8000, 0.5)
+    For i As Integer = 0 To 59
+      c.Media.SendAudio(tone.Slice(i * 160, 160))
+      Wait(10)
+    Next
+    Check(c.SendTones("1*9#"), "SendTones")
+    For i As Integer = 0 To 45
+      c.Media.SendAudio(New AudioBuffer(8000, 1, 160))
+      Wait(3)
+    Next
+    Wait(100)
+    Check(Strength(Heard, 600, 1600, 1600) > 0.4, "echo is our tone", Format(Strength(Heard, 600, 1600, 1600), "0.00"))
+    Check(c.Media.PacketsLost = 1 And c.Media.PacketsRefused = 2, "one packet lost, repeated and forged ones refused", Str(c.Media.PacketsLost) + "/" + Str(c.Media.PacketsRefused))
+    Check(Not Phone.Dial("10000"), "only one call at a time")
+    c.Hangup
+    Check(WaitState("", 1000) And c.State = "disconnected" And EndText = "ended ", "Hangup", EndText)
+    ' failures
+    Call Phone.Dial("486")
+    Check(WaitState("", 2000) And EndText = "ended Besetzt", "busy", EndText)
+    Call Phone.Dial("555")
+    Check(WaitState("alerting", 2000), "it rings")
+    Phone.CurrentCall.Hangup
+    Check(WaitState("", 2000) And EndText = "ended ", "cancelled", EndText)
+    Call Phone.Dial("666")
+    Check(WaitState("", 2000) And EndText.IndexOf("verschlüsselten") > 0, "unencrypted sound is refused", EndText)
+    ' incoming, rejected after giving up of the caller
+    Call Phone.Dial("778")
+    Call WaitState("active", 2000)
+    Phone.CurrentCall.Hangup
+    Call WaitState("", 1000)
+    Check(WaitState("", 1500), "caller gives up")
+    Wait(600)
+    Check(Phone.CurrentCall = Nil, "call is gone after CANCEL")
+    ' incoming, answered
+    Auto = True
+    Call Phone.Dial("777")
+    Call WaitState("active", 2000)
+    Phone.CurrentCall.Hangup
+    Call WaitState("", 1000)
+    Check(WaitState("active", 2000), "incoming call answered")
+    c = Phone.CurrentCall
+    If c = Nil Then Return 1
+    Check(c.Number = "+491701234567" And c.Name = "Anna B.", "caller", c.Number + " " + c.Name)
+    Check(WaitState("", 3000), "other side hangs up")
+    Check(Strength(Heard, 440, 1600, 1600) > 0.3, "tone of the other side", Format(Strength(Heard, 440, 1600, 1600), "0.00"))
+    Check(c.RemoteHold, "hold by the other side noticed")
+    Phone.Close
+    Check(a.State = "offline", "Close")
+    Print ""
+    Print "passed: " + Str(Passed) + "  failed: " + Str(Failed)
+    Return If(Failed > 0, 1, 0)
+  End Function
+
+  Sub Wait(ms As Integer)
+    Dim t0 As Double = System.Microseconds
+    While System.Microseconds - t0 < ms * 1000.0
+      App.DoEvents(5)
+    Wend
+  End Sub
+
+  Sub Check(ok As Boolean, name As String, detail As String = "")
+    If ok Then
+      Passed = Passed + 1
+      Print "  ok    " + name
+    Else
+      Failed = Failed + 1
+      Print "  FAIL  " + name + "  " + detail
+    End If
+  End Sub
+End Class

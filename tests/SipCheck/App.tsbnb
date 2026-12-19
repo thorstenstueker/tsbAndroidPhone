@@ -1,0 +1,107 @@
+Class App Inherits ConsoleApplication
+  ' Check with a real account, without the window. The password stays in the desktop's
+  ' password store (the same entry as tsbPhone's) and is never printed.
+  '   sipcheck store SIPID                    stores the password read from the environment SIPPW
+  '   sipcheck call SIPID NUMBER SECONDS [speaker [microphone]]
+  Property Audio As SipAudio
+  Property Done As Boolean
+  Property T0 As Double
+
+  Handles Function Run(args() As String) As Integer
+    T0 = System.Microseconds
+    If args.Count < 3 Then Return 2
+    Dim k As New KeychainItem
+    k.ServiceName = "tsbPhone sipgate"
+    k.AccountName = args(2)
+    k.Label = "tsbPhone: sipgate " + args(2)
+    If args(1) = "store" Then
+      Try
+        System.Keychain.AddPassword(k, System.EnvironmentVariable("SIPPW"))
+      Catch e As KeychainException
+        If e.ErrorNumber <> -25299 Then
+          Print "password store: " + e.Message
+          Return 1
+        End If
+        k.ChangePassword(System.EnvironmentVariable("SIPPW"))
+      End Try
+      Print "stored"
+      Return 0
+    End If
+    If args.Count < 5 Then Return 2
+    AudioSystem.ApplicationName = "tsbPhone"
+    Dim a As New SipAccount
+    a.User = args(2)
+    a.Password = System.Keychain.FindPassword(k)
+    AddHandler a.Log, AddressOf OnLog
+    AddHandler a.ResponseReceived, AddressOf OnResponse
+    Dim p As New SipPhone(a)
+    AddHandler p.CallChanged, AddressOf OnChanged
+    AddHandler p.CallRemoved, AddressOf OnRemoved
+    AddHandler p.MediaStarted, AddressOf OnMedia
+    Audio = New SipAudio
+    If args.Count > 5 Then Audio.SpeakerDevice = args(5)
+    If args.Count > 6 Then Audio.MicrophoneDevice = args(6)
+    If Not a.Start Then
+      Print a.LastError
+      Return 1
+    End If
+    While Not a.IsRegistered And a.State <> "refused" And System.Microseconds - T0 < 12000000
+      App.DoEvents(10)
+    Wend
+    If Not a.IsRegistered Then
+      Say("not registered: " + a.State + " " + a.LastError)
+      a.Stop
+      Return 1
+    End If
+    If args(3) <> "-" Then
+      If Not p.Dial(args(3)) Then Say(p.LastError)
+      Dim c As SipCall = p.CurrentCall
+      Dim start As Double = System.Microseconds
+      Dim nextReport As Double = start + 2000000
+      While c <> Nil And Not Done And System.Microseconds - start < Val(args(4)) * 1000000
+        App.DoEvents(5)
+        If System.Microseconds > nextReport And c.Media <> Nil Then
+          nextReport = nextReport + 2000000
+          Say(c.State + "  received " + Str(c.Media.PacketsReceived) + "  lost " + Str(c.Media.PacketsLost) + "  refused " + Str(c.Media.PacketsRefused) + "  sent " + Str(c.Media.PacketsSent) + "  level partner " + Format(Audio.PhoneLevel, "0.00") + "  me " + Format(Audio.MicrophoneLevel, "0.00"))
+        End If
+      Wend
+    End If
+    p.Close
+    Audio.Stop
+    Return 0
+  End Function
+
+  Sub Say(s As String)
+    Print Format((System.Microseconds - T0) / 1000000, "0.00") + "  " + s
+  End Sub
+
+  Sub OnLog(sender As SipAccount, message As String)
+    Say(message)
+  End Sub
+
+  Sub OnResponse(sender As SipAccount, m As SipMessage)
+    Say("<- " + Str(m.StatusCode) + " " + m.Reason + " (" + m.Header("CSeq") + ")" + If(m.Header("Warning") = "", "", " " + m.Header("Warning")))
+    For Each l As String In m.Body.Split(Chr(10))
+      ' the description without the key
+      If l.BeginsWith("m=") Or l.BeginsWith("a=rtpmap") Or l.BeginsWith("a=crypto") Then Say("     " + l.Trim.NthField(" inline:", 1))
+    Next
+  End Sub
+
+  Sub OnChanged(sender As SipPhone, c As SipCall)
+    Say("call " + c.State)
+  End Sub
+
+  Sub OnRemoved(sender As SipPhone, c As SipCall)
+    Say("ended " + c.EndReason)
+    Audio.Stop
+    Done = True
+  End Sub
+
+  Sub OnMedia(sender As SipPhone, c As SipCall)
+    If Audio.Start(c.Media) Then
+      Say("sound on")
+    Else
+      Say("sound: " + Audio.LastError)
+    End If
+  End Sub
+End Class

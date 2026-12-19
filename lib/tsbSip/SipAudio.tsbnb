@@ -1,0 +1,165 @@
+Class SipAudio
+  ' Connects the sound of a SipCall with microphone and speaker. Needs tsbMultimedia.
+
+  Event Error(message As String)
+
+  ' Local devices ("" = system default).
+  Property MicrophoneDevice As String
+  Property SpeakerDevice As String
+  Property UseEchoCancel As Boolean
+  Property LastError As String
+  ' Sound kept ready against uneven arrival of the packets, in ms.
+  Property CushionMs As Integer = 40
+
+  Private Property mSession As RtpSession
+  Private Property mRecorder As AudioInput
+  Private Property mPlayer As AudioOutput
+  Private Property mMute As Boolean
+  Private Property mSpeakerGain As Double = 1.0
+  Private Property mMicGain As Double = 1.0
+  Private Property mPartnerLevel As Double
+  Private Property mLastAt As Double
+
+  Sub Destructor()
+    Stop
+  End Sub
+
+  Computed IsRunning As Boolean
+    Get
+      Return mSession <> Nil
+    End Get
+  End Computed
+
+  Computed MicrophoneMuted As Boolean
+    Get
+      Return mMute
+    End Get
+    Set
+      mMute = value
+      If mSession <> Nil Then mSession.Mute = value
+    End Set
+  End Computed
+
+  Computed SpeakerGain As Double
+    Get
+      Return mSpeakerGain
+    End Get
+    Set
+      mSpeakerGain = Max(0.0, Min(4.0, value))
+      If mPlayer <> Nil Then mPlayer.Gain = mSpeakerGain
+    End Set
+  End Computed
+
+  Computed MicrophoneGain As Double
+    Get
+      Return mMicGain
+    End Get
+    Set
+      mMicGain = Max(0.0, Min(4.0, value))
+      If mRecorder <> Nil Then mRecorder.Gain = mMicGain
+    End Set
+  End Computed
+
+  Computed MicrophoneLevel As Double
+    Get
+      If mRecorder = Nil Then Return 0
+      Return mRecorder.Level
+    End Get
+  End Computed
+
+  Computed PhoneLevel As Double
+    Get
+      ' (stays at the last value when no more packets arrive)
+      If System.Microseconds - mLastAt > 300000 Then Return 0
+      Return mPartnerLevel
+    End Get
+  End Computed
+
+  Function Start(session As RtpSession) As Boolean
+    Stop
+    LastError = ""
+    Dim mic As String = MicrophoneDevice
+    Dim spk As String = SpeakerDevice
+    If UseEchoCancel Then
+      If EchoCanceller.Enable(MicrophoneDevice, SpeakerDevice) Then
+        mic = EchoCanceller.SourceName
+        spk = EchoCanceller.SinkName
+      End If
+    End If
+    mSession = session
+    mSession.Mute = mMute
+    mLastAt = 0
+    mPlayer = New AudioOutput(8000, 1)
+    mPlayer.Device = spk
+    mPlayer.StreamName = "Internet-Telefonie: Gesprächspartner"
+    mPlayer.MediaRole = "phone"
+    mPlayer.LatencyMs = 40
+    mPlayer.MaxQueueMs = 200
+    mPlayer.Gain = mSpeakerGain
+    AddHandler mPlayer.Error, AddressOf OnOutputError
+    mRecorder = New AudioInput(8000, 1)
+    mRecorder.Device = mic
+    mRecorder.StreamName = "Internet-Telefonie: Mikrofon"
+    mRecorder.MediaRole = "phone"
+    mRecorder.FragmentMs = 10
+    mRecorder.Gain = mMicGain
+    AddHandler mRecorder.Error, AddressOf OnInputError
+    AddHandler mRecorder.DataAvailable, AddressOf OnMicrophone
+    AddHandler mSession.AudioReceived, AddressOf OnPartner
+    If Not mPlayer.Open Then
+      Fail("Lautsprecher: " + mPlayer.LastError)
+      Return False
+    End If
+    If Not mRecorder.Open Then
+      Fail("Mikrofon: " + mRecorder.LastError)
+      Return False
+    End If
+    Return True
+  End Function
+
+  Sub Stop()
+    If mSession = Nil Then Return
+    RemoveHandler mSession.AudioReceived, AddressOf OnPartner
+    mSession = Nil
+    If mRecorder <> Nil Then
+      RemoveHandler mRecorder.Error, AddressOf OnInputError
+      RemoveHandler mRecorder.DataAvailable, AddressOf OnMicrophone
+      mRecorder.Close
+      mRecorder = Nil
+    End If
+    If mPlayer <> Nil Then
+      RemoveHandler mPlayer.Error, AddressOf OnOutputError
+      mPlayer.Close
+      mPlayer = Nil
+    End If
+    If EchoCanceller.IsEnabled Then EchoCanceller.Disable
+  End Sub
+
+  Private Sub OnMicrophone(sender As AudioInput, buf As AudioBuffer)
+    If mSession <> Nil Then mSession.SendAudio(buf)
+  End Sub
+
+  Private Sub OnPartner(sender As RtpSession, buf As AudioBuffer)
+    If mPlayer = Nil Then Return
+    Dim now As Double = System.Microseconds
+    ' at the start and after a pause the cushion has to be filled again
+    If now - mLastAt > 100000 Then mPlayer.Write(New AudioBuffer(8000, 1, AudioBuffer.FramesForMs(CushionMs, 8000)))
+    mLastAt = now
+    mPartnerLevel = buf.Peak
+    mPlayer.Write(buf)
+  End Sub
+
+  Private Sub OnInputError(sender As AudioInput, message As String)
+    Fail("Mikrofon: " + message)
+  End Sub
+
+  Private Sub OnOutputError(sender As AudioOutput, message As String)
+    Fail("Lautsprecher: " + message)
+  End Sub
+
+  Private Sub Fail(message As String)
+    LastError = message
+    Stop
+    RaiseEvent Error(message)
+  End Sub
+End Class

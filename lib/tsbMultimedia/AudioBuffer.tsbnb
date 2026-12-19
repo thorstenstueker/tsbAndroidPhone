@@ -80,6 +80,11 @@ Class AudioBuffer
     Return Round(ms * sampleRate / 1000.0)
   End Function
 
+  Shared Function BytesForMs(ms As Double, sampleRate As Integer, channels As Integer) As Integer
+    ' Size of ms milliseconds of audio in bytes (whole frames).
+    Return FramesForMs(ms, sampleRate) * channels * 2
+  End Function
+
   Function Clone() As AudioBuffer
     Return FromBytes(mData, SampleRate, mChannels)
   End Function

@@ -154,11 +154,12 @@ Module ToneGenerator
       b.Append(mix)
       b.AppendSilence(1500)
     Case Else
-      ' Chime: C6 – E6 – G6, overlapping struck notes
+      ' Chime: C5 – E5 – G5, overlapping struck notes (an octave higher it is shrill on
+      ' small speakers)
       Dim mix As New AudioBuffer(sampleRate, 1, 0)
-      mix.MixIn(Note(1046.5, 900, sampleRate, 0.45), 1.0, 0)
-      mix.MixIn(Note(1318.5, 900, sampleRate, 0.45), 1.0, AudioBuffer.FramesForMs(180, sampleRate))
-      mix.MixIn(Note(1568.0, 1200, sampleRate, 0.45), 1.0, AudioBuffer.FramesForMs(360, sampleRate))
+      mix.MixIn(Note(523.25, 900, sampleRate, 0.45), 1.0, 0)
+      mix.MixIn(Note(659.25, 900, sampleRate, 0.45), 1.0, AudioBuffer.FramesForMs(180, sampleRate))
+      mix.MixIn(Note(783.99, 1200, sampleRate, 0.45), 1.0, AudioBuffer.FramesForMs(360, sampleRate))
       b.Append(mix)
       b.AppendSilence(1600)
     End Select

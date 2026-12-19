@@ -1,0 +1,116 @@
+Class Aes128
+  ' AES-128 encryption of single blocks and the counter mode used by SRTP (RFC 3711, 4.1.1).
+  ' Checked against FIPS 197 and the RFC's test values (tests/SipTests).
+
+  Private Property mKeys(175) As Integer
+  Private Shared Property sBox(255) As Integer
+  Private Shared Property sReady As Boolean
+
+  Sub Constructor(key As String)
+    If LenB(key) <> 16 Then Raise New InvalidArgumentException("AES-128 needs a key of 16 bytes")
+    BuildTables
+    For i As Integer = 0 To 15
+      mKeys(i) = AscB(MidB(key, i + 1, 1))
+    Next
+    Dim rcon As Integer = 1
+    For i As Integer = 16 To 172 Step 4
+      Dim a As Integer = mKeys(i - 4)
+      Dim b As Integer = mKeys(i - 3)
+      Dim c As Integer = mKeys(i - 2)
+      Dim d As Integer = mKeys(i - 1)
+      If i Mod 16 = 0 Then
+        Dim t As Integer = a
+        a = sBox(b) Xor rcon
+        b = sBox(c)
+        c = sBox(d)
+        d = sBox(t)
+        rcon = Twice(rcon)
+      End If
+      mKeys(i) = mKeys(i - 16) Xor a
+      mKeys(i + 1) = mKeys(i - 15) Xor b
+      mKeys(i + 2) = mKeys(i - 14) Xor c
+      mKeys(i + 3) = mKeys(i - 13) Xor d
+    Next
+  End Sub
+
+  Sub EncryptBlock(source As MemoryBlock, target As MemoryBlock, offset As Integer)
+    ' Encrypts the 16 bytes of source into target at offset.
+    Dim s(15) As Integer
+    Dim t(15) As Integer
+    For i As Integer = 0 To 15
+      s(i) = source.UInt8Value(i) Xor mKeys(i)
+    Next
+    For round As Integer = 1 To 10
+      ' SubBytes and ShiftRows
+      For i As Integer = 0 To 15
+        t(i) = sBox(s((i + 4 * (i Mod 4)) Mod 16))
+      Next
+      Dim k As Integer = round * 16
+      If round = 10 Then
+        For i As Integer = 0 To 15
+          target.UInt8Value(offset + i) = t(i) Xor mKeys(k + i)
+        Next
+      Else
+        For c As Integer = 0 To 12 Step 4
+          Dim a0 As Integer = t(c)
+          Dim a1 As Integer = t(c + 1)
+          Dim a2 As Integer = t(c + 2)
+          Dim a3 As Integer = t(c + 3)
+          Dim all As Integer = a0 Xor a1 Xor a2 Xor a3
+          s(c) = a0 Xor all Xor Twice(a0 Xor a1) Xor mKeys(k + c)
+          s(c + 1) = a1 Xor all Xor Twice(a1 Xor a2) Xor mKeys(k + c + 1)
+          s(c + 2) = a2 Xor all Xor Twice(a2 Xor a3) Xor mKeys(k + c + 2)
+          s(c + 3) = a3 Xor all Xor Twice(a3 Xor a0) Xor mKeys(k + c + 3)
+        Next
+      End If
+    Next
+  End Sub
+
+  Sub CounterMode(iv As MemoryBlock, data As MemoryBlock, start As Integer, length As Integer)
+    ' Encrypts or decrypts (the same operation) data in place. iv: 16 bytes, the last two
+    ' are the block counter.
+    Dim stream As New MemoryBlock(16)
+    Dim counter As Integer
+    Dim done As Integer
+    While done < length
+      iv.UInt8Value(14) = counter \ 256
+      iv.UInt8Value(15) = counter Mod 256
+      EncryptBlock(iv, stream, 0)
+      For i As Integer = 0 To Min(15, length - done - 1)
+        data.UInt8Value(start + done + i) = data.UInt8Value(start + done + i) Xor stream.UInt8Value(i)
+      Next
+      done = done + 16
+      counter = counter + 1
+    Wend
+  End Sub
+
+  Private Shared Function Twice(v As Integer) As Integer
+    ' Multiplication by x in GF(2^8).
+    If v < 128 Then Return v * 2
+    Return (v * 2 - 256) Xor &h1B
+  End Function
+
+  Private Shared Sub BuildTables()
+    If sReady Then Return
+    ' p runs through all values by multiplying with 3, q by dividing: q is 1/p
+    Dim p As Integer = 1
+    Dim q As Integer = 1
+    Do
+      p = p Xor Twice(p)
+      q = q Xor (q * 2)
+      q = q Xor (q * 4)
+      q = (q Xor (q * 16)) And 255
+      If q > 127 Then q = q Xor 9
+      Dim x As Integer = q
+      Dim r As Integer = q
+      For i As Integer = 1 To 4
+        r = r * 2
+        If r > 255 Then r = r - 255
+        x = x Xor r
+      Next
+      sBox(p) = x Xor &h63
+    Loop Until p = 1
+    sBox(0) = &h63
+    sReady = True
+  End Sub
+End Class

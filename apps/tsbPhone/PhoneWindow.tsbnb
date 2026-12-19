@@ -1,6 +1,6 @@
 Window PhoneWindow
   Layout As Window
-    Size = 520, 830
+    Size = 880, 830
     Title = "tsbPhone"
     Visible = True
     Resizeable = False
@@ -11,10 +11,10 @@ Window PhoneWindow
       Text = "Kein Telefon verbunden"
     End Control
     Control PhonePopup As PopupMenu
-      Frame = 16, 42, 300, 26
+      Frame = 16, 42, 284, 26
     End Control
     Control ConnectButton As IconButton
-      Frame = 324, 42, 90, 26
+      Frame = 306, 42, 108, 26
       Caption = "Verbinden"
     End Control
     Control SearchButton As PushButton
@@ -194,6 +194,66 @@ Window PhoneWindow
       Multiline = True
       TextSize = 10
     End Control
+    Control ContactsLabel As Label
+      Frame = 520, 12, 344, 22
+      Bold = True
+      TextSize = 15
+      Text = "Kontakte"
+    End Control
+    Control ContactSearch As TextField
+      Frame = 520, 42, 220, 26
+      CueText = "Name oder Nummer suchen"
+    End Control
+    Control ContactsButton As PushButton
+      Frame = 748, 42, 116, 26
+      Caption = "Laden"
+    End Control
+    Control ContactsInfo As Label
+      Frame = 520, 76, 344, 42
+      Multiline = True
+      TextSize = 11
+      Text = ""
+    End Control
+    Control ContactList As ListBox
+      Frame = 520, 124, 344, 506
+      ColumnCount = 3
+      ColumnWidths = "46%, 36%, 18%"
+      HasHeading = True
+    End Control
+    Control SipBox As GroupBox
+      Frame = 520, 642, 344, 176
+      Caption = "Internet-Telefonie (sipgate)"
+      Control SipUserLabel As Label
+        Frame = 532, 668, 80, 20
+        Text = "SIP-ID"
+      End Control
+      Control SipUserField As TextField
+        Frame = 616, 664, 236, 26
+        CueText = "z. B. 1234567e0"
+      End Control
+      Control SipPasswordLabel As Label
+        Frame = 532, 700, 80, 20
+        Text = "Passwort"
+      End Control
+      Control SipPasswordField As TextField
+        Frame = 616, 696, 236, 26
+        Password = True
+        CueText = "SIP-Passwort"
+      End Control
+      Control SipButton As PushButton
+        Frame = 616, 728, 110, 26
+        Caption = "Anmelden"
+      End Control
+      Control SipLineCheck As CheckBox
+        Frame = 532, 762, 320, 22
+        Caption = "Anrufe über sipgate statt über das Handy"
+      End Control
+      Control SipStatus As Label
+        Frame = 532, 788, 320, 20
+        TextSize = 11
+        Text = "Nicht angemeldet"
+      End Control
+    End Control
     Control UiTimer As Timer
       Period = 150
       Mode = 2
@@ -206,10 +266,20 @@ Window PhoneWindow
   Property Notifier As DesktopNotifier
   Property Phones() As BluetoothPhoneInfo
   Property History As JSONItem
+  Property Book As PhoneBook
+  Property Line As SipPhone
+  Property LineAudio As SipAudio
   Private Property mNotifyId As Integer
   Private Property mNotifiedCall As String
   Private Property mFilling As Boolean
   Private Property mConnecting As DBusPendingCall
+
+  ' ── look ──
+
+  Handles Sub Paint(g As Graphics, areas() As Rect)
+    GlassTheme.DrawPane(g, 8, 6, 502, 818)
+    GlassTheme.DrawPane(g, 514, 6, 358, 818)
+  End Sub
 
   ' ── start and end ──
 
@@ -219,27 +289,40 @@ Window PhoneWindow
     HangupButton.Icon = IconHangup
     HoldButton.Icon = IconHold
     BackButton.Icon = IconBackspace
+    HoldButton.IconFollowsText = True
+    BackButton.IconFollowsText = True
+    ConnectButton.IconFollowsText = True
     ConnectButton.Icon = IconBluetooth
     HistoryList.Heading(0) = "Zeit"
     HistoryList.Heading(1) = "Art"
     HistoryList.Heading(2) = "Teilnehmer"
     HistoryList.Heading(3) = "Dauer"
+    ContactList.Heading(0) = "Name"
+    ContactList.Heading(1) = "Nummer"
+    ContactList.Heading(2) = "Art"
+    Book = New PhoneBook
+    AddHandler Book.Loaded, AddressOf OnContactsLoaded
+    AddHandler Book.Failed, AddressOf OnContactsFailed
     LoadSettings
+    Call Book.Load(ContactsFile)
+    ShowContacts
+    ShowContactsInfo
     FillDevices
     LoadHistory
     Ringer = New AudioPlayer
     Ringer.Looping = True
     Ringer.StreamName = "Klingelton"
-    Ringer.MediaRole = "event"
+    Ringer.MediaRole = "phone"
     Beeper = New AudioPlayer
     Beeper.StreamName = "Tastenton"
+    Beeper.MediaRole = "phone"
     Notifier = New DesktopNotifier
     Notifier.AppName = "tsbPhone"
     AddHandler Notifier.ActionInvoked, AddressOf OnNotifyAction
     Svc = New TelephonyService
     AddHandler Svc.Log, AddressOf OnLog
     AddHandler Svc.ServiceAvailabilityChanged, AddressOf OnAvailability
-    AddHandler Svc.GatewayAdded, AddressOf OnGateway
+    AddHandler Svc.GatewayAdded, AddressOf OnGatewayAdded
     AddHandler Svc.GatewayChanged, AddressOf OnGateway
     AddHandler Svc.GatewayRemoved, AddressOf OnGatewayRemoved
     AddHandler Svc.CallAdded, AddressOf OnCallAdded
@@ -249,8 +332,10 @@ Window PhoneWindow
     If Not Svc.Open Then AddLog("Fehler: " + Svc.LastError)
     If Not Svc.IsAvailable Then AddLog(Svc.LastError)
     RefreshPhones
+    OpenLine
     For Each g As PhoneGateway In Svc.Gateways
       UpdateAudio(g)
+      RefreshContacts(g)
     Next
     UpdateUI
   End Sub
@@ -259,6 +344,9 @@ Window PhoneWindow
     SaveSettings
     If Audio <> Nil Then Audio.Stop
     If Ringer <> Nil Then Ringer.Stop
+    If LineAudio <> Nil Then LineAudio.Stop
+    If Line <> Nil Then Line.Close   ' logs out: the diversion takes over
+    If Book <> Nil Then Book.Cancel
     If Svc <> Nil Then Svc.Close
   End Sub
 
@@ -268,7 +356,9 @@ Window PhoneWindow
     Dim ch As String = Key(index).Caption
     NumberField.Text = NumberField.Text + ch
     Dim g As PhoneGateway = CurrentGateway
-    If g <> Nil And ActiveCall <> Nil Then
+    If LineCall <> Nil Then
+      Call LineCall.SendTones(ch)
+    ElseIf g <> Nil And ActiveCall <> Nil Then
       Call g.SendTones(ch)
     Else
       Call Beeper.Play(ToneGenerator.Dtmf(ch, 90, 48000, 0.15))
@@ -289,6 +379,10 @@ Window PhoneWindow
   End Sub
 
   Handles Sub CallButton.Action()
+    If SipLineCheck.Value Then
+      DialLine(NumberField.Text)
+      Return
+    End If
     Dim g As PhoneGateway = CurrentGateway
     If g = Nil Then
       SetStatus("Kein Telefon verbunden.")
@@ -318,6 +412,7 @@ Window PhoneWindow
 
   Handles Sub MuteCheck.Action()
     If Audio <> Nil Then Audio.MicrophoneMuted = MuteCheck.Value
+    If LineAudio <> Nil Then LineAudio.MicrophoneMuted = MuteCheck.Value
   End Sub
 
   Handles Sub EchoCheck.Action()
@@ -327,10 +422,12 @@ Window PhoneWindow
 
   Handles Sub SpeakerSlider.ValueChanged()
     If Audio <> Nil Then Audio.SpeakerGain = SpeakerSlider.Value / 100
+    If LineAudio <> Nil Then LineAudio.SpeakerGain = SpeakerSlider.Value / 100
   End Sub
 
   Handles Sub MicSlider.ValueChanged()
     If Audio <> Nil Then Audio.MicrophoneGain = MicSlider.Value / 100
+    If LineAudio <> Nil Then LineAudio.MicrophoneGain = MicSlider.Value / 100
   End Sub
 
   Handles Sub SpeakerPopup.Change()
@@ -378,12 +475,15 @@ Window PhoneWindow
     If Audio <> Nil And Audio.IsRunning Then
       PhoneMeter.Value = Min(100, Round(Audio.PhoneLevel * 100))
       MicMeter.Value = Min(100, Round(Audio.MicrophoneLevel * 100))
+    ElseIf LineAudio <> Nil And LineAudio.IsRunning Then
+      PhoneMeter.Value = Min(100, Round(LineAudio.PhoneLevel * 100))
+      MicMeter.Value = Min(100, Round(LineAudio.MicrophoneLevel * 100))
     Else
       PhoneMeter.Value = 0
       MicMeter.Value = 0
     End If
     Dim c As PhoneCall = ActiveCall
-    If c <> Nil Then StatusLabel.Text = StatusText
+    If c <> Nil Or LineCall <> Nil Then StatusLabel.Text = StatusText
   End Sub
 
   ' ── telephony events ──
@@ -400,6 +500,11 @@ Window PhoneWindow
     UpdateUI
   End Sub
 
+  Sub OnGatewayAdded(sender As TelephonyService, g As PhoneGateway)
+    OnGateway(sender, g)
+    RefreshContacts(g)
+  End Sub
+
   Sub OnGateway(sender As TelephonyService, g As PhoneGateway)
     UpdateAudio(g)
     RefreshPhones
@@ -414,30 +519,34 @@ Window PhoneWindow
   End Sub
 
   Sub OnCallAdded(sender As TelephonyService, c As PhoneCall)
+    FillName(c)
     If c.IsRinging Then
-      If ActiveCall <> Nil Then
+      If ActiveCall <> Nil Or LineCall <> Nil Then
         Call Beeper.Play(ToneGenerator.Progress(ToneGenerator.CallTone.CallWaiting))
       Else
+        StopAudio   ' see UpdateAudio
         StartRinging
       End If
-      NotifyIncoming(c)
+      NotifyIncoming(c.DisplayName, c.Path)
       Self.Show
     End If
     UpdateUI
   End Sub
 
   Sub OnCallChanged(sender As TelephonyService, c As PhoneCall)
+    FillName(c)
     If Not c.IsRinging Then
-      If RingingCall = Nil Then StopRinging
+      If Not AnyRinging Then StopRinging
+      UpdateAudio(CurrentGateway)
       If c.Path = mNotifiedCall Then CloseNotification
     End If
     UpdateUI
   End Sub
 
   Sub OnCallRemoved(sender As TelephonyService, c As PhoneCall)
-    If RingingCall = Nil Then StopRinging
+    If Not AnyRinging Then StopRinging
     If c.Path = mNotifiedCall Then CloseNotification
-    AddHistory(c)
+    AddHistory(c.IsIncomingCall, c.ConnectedAt <> Nil, c.CreatedAt, c.Number, c.Name, c.DurationSeconds)
     If c.IsIncomingCall And c.ConnectedAt = Nil Then
       Call Notifier.Show("Verpasster Anruf", c.DisplayName, "call-missed", Nil, 1, -1, 0, "call")
     End If
@@ -466,6 +575,10 @@ Window PhoneWindow
     Case "answer"
       AnswerRinging
     Case "reject"
+      If LineRinging Then
+        LineCall.Hangup
+        Return
+      End If
       Dim c As PhoneCall = RingingCall
       If c <> Nil Then Call c.Hangup
     Case "default"
@@ -515,6 +628,20 @@ Window PhoneWindow
   End Function
 
   Sub AnswerRinging()
+    If LineRinging Then
+      If ActiveCall <> Nil Then
+        SetStatus("Bitte zuerst das Handygespräch beenden.")
+        Return
+      End If
+      StopRinging
+      CloseNotification
+      Call LineCall.Answer
+      Return
+    End If
+    If LineCall <> Nil Then
+      SetStatus("Bitte zuerst das sipgate-Gespräch beenden.")
+      Return
+    End If
     Dim c As PhoneCall = RingingCall
     If c = Nil Then Return
     StopRinging
@@ -528,6 +655,11 @@ Window PhoneWindow
   End Sub
 
   Sub HangupCurrent()
+    If LineCall <> Nil Then
+      StopRinging
+      LineCall.Hangup
+      Return
+    End If
     Dim a As PhoneCall = ActiveCall
     If a <> Nil Then
       Call a.Hangup
@@ -552,10 +684,10 @@ Window PhoneWindow
     If Ringer <> Nil Then Ringer.Stop
   End Sub
 
-  Sub NotifyIncoming(c As PhoneCall)
+  Sub NotifyIncoming(who As String, id As String)
     Dim acts() As String = Array("answer", "Annehmen", "reject", "Ablehnen", "default", "Öffnen")
-    mNotifyId = Notifier.Show("Eingehender Anruf", c.DisplayName, "call-start", acts, 2, 0, mNotifyId, "call.incoming", True)
-    mNotifiedCall = c.Path
+    mNotifyId = Notifier.Show("Eingehender Anruf", who, "call-start", acts, 2, 0, mNotifyId, "call.incoming", True)
+    mNotifiedCall = id
   End Sub
 
   Sub CloseNotification()
@@ -568,6 +700,9 @@ Window PhoneWindow
 
   Sub UpdateAudio(g As PhoneGateway)
     If g = Nil Then Return
+    ' Many phones send their own ring tone over the audio connection before the call is
+    ' answered. The PC rings itself, so the sound (and the microphone) waits for the answer.
+    If g.AudioActive And RingingCall <> Nil And ActiveCall = Nil Then Return
     If g.AudioActive Then
       If Audio = Nil Then
         Audio = New CallAudio
@@ -607,6 +742,7 @@ Window PhoneWindow
 
   Sub RestartAudio()
     SaveSettings
+    If LineAudio <> Nil And LineAudio.IsRunning And LineCall <> Nil Then StartLineAudio(LineCall)
     If Audio = Nil Then Return
     If Not (Audio.IsRunning Or Audio.IsWaiting) Then Return
     Audio.Stop
@@ -670,9 +806,337 @@ Window PhoneWindow
     Return Phones(i)
   End Function
 
+  ' ── contacts ──
+
+  Function ContactsFile() As FolderItem
+    Return DataFolder.Child("contacts.json")
+  End Function
+
+  Sub FillName(c As PhoneCall)
+    ' Phones often report only the number of a call; the name comes from the contacts.
+    If c.Name = "" Then c.Name = Book.NameFor(c.Number)
+  End Sub
+
+  Sub RefreshContacts(g As PhoneGateway)
+    ' Keeps the contacts up to date (twice a day) once the user has loaded them.
+    If Book.UpdatedAt = Nil Or Book.IsBusy Then Return
+    If g.Address <> Book.Address Then Return
+    If DateTime.Now.SecondsFrom1970 - Book.UpdatedAt.SecondsFrom1970 < 43200 Then Return
+    If Svc.Calls.Count > 0 Then Return
+    LoadContacts(g.Address)
+  End Sub
+
+  Sub LoadContacts(address As String)
+    If Book.Download(address) Then
+      ContactsInfo.Text = "Lade Kontakte … Fragt das Telefon nach dem Zugriff auf Kontakte, dort bitte erlauben."
+    Else
+      ContactsInfo.Text = Book.LastError
+    End If
+    ContactsButton.Enabled = Not Book.IsBusy
+  End Sub
+
+  Handles Sub ContactsButton.Action()
+    Dim p As BluetoothPhoneInfo = SelectedPhone
+    If p = Nil Then
+      ContactsInfo.Text = "Kein gekoppeltes Telefon gefunden."
+      Return
+    End If
+    LoadContacts(p.Address)
+  End Sub
+
+  Handles Sub ContactSearch.TextChanged()
+    ShowContacts
+  End Sub
+
+  Handles Sub ContactList.DoubleClick()
+    Dim r As Integer = ContactList.ListIndex
+    If r < 0 Then Return
+    NumberField.Text = PhoneGateway.CleanNumber(ContactList.RowTag(r).StringValue)
+  End Sub
+
+  Sub OnContactsLoaded(sender As PhoneBook, count As Integer)
+    If Not Book.Save(ContactsFile) Then AddLog("Kontakte nicht speicherbar: " + Book.LastError)
+    AddLog(Str(count) + " Kontakte geladen")
+    ContactsButton.Enabled = True
+    For Each c As PhoneCall In Svc.Calls
+      FillName(c)
+    Next
+    ShowContactsInfo
+    ShowContacts
+    ShowHistory
+  End Sub
+
+  Sub OnContactsFailed(sender As PhoneBook, message As String)
+    ContactsInfo.Text = message
+    ContactsButton.Enabled = True
+    AddLog("Kontakte: " + message)
+  End Sub
+
+  Sub ShowContactsInfo()
+    If Book.UpdatedAt = Nil Then
+      ContactsInfo.Text = "„Laden“ holt die Kontakte vom Telefon. Das Telefon fragt einmal um Erlaubnis."
+      Return
+    End If
+    ContactsButton.Caption = "Aktualisieren"
+    Dim d As DateTime = Book.UpdatedAt
+    ContactsInfo.Text = Str(Book.Count) + " Kontakte, Stand " + Format(d.Day, "00") + "." + Format(d.Month, "00") + ". " + Format(d.Hour, "00") + ":" + Format(d.Minute, "00") + EndOfLine + "Doppelklick übernimmt die Nummer."
+  End Sub
+
+  Sub ShowContacts()
+    If Book = Nil Then Return
+    ContactList.DeleteAllRows
+    For Each c As PhoneContact In Book.Search(ContactSearch.Text)
+      For i As Integer = 0 To c.Numbers.LastIndex
+        ContactList.AddRow(c.DisplayName, c.Numbers(i), c.Labels(i))
+        ContactList.RowTag(ContactList.LastIndex) = c.Numbers(i)
+      Next
+    Next
+  End Sub
+
+  ' ── internet line (sipgate) ──
+
+  Function LineCall() As SipCall
+    If Line = Nil Then Return Nil
+    Return Line.CurrentCall
+  End Function
+
+  Function LineReady() As Boolean
+    If Line = Nil Then Return False
+    Return Line.Account.IsRegistered
+  End Function
+
+  Function LineRinging() As Boolean
+    If LineCall = Nil Then Return False
+    Return LineCall.IsRinging
+  End Function
+
+  Function AnyRinging() As Boolean
+    Return RingingCall <> Nil Or LineRinging
+  End Function
+
+  Function LineName(c As SipCall) As String
+    Dim n As String = Book.NameFor(c.Number)
+    If n = "" Then n = c.Name
+    If n <> "" And c.Number <> "" Then Return n + " (" + c.Number + ")"
+    If c.Number <> "" Then Return c.Number
+    Return If(n = "", "Unbekannt", n)
+  End Function
+
+  Sub OpenLine()
+    Dim a As New SipAccount
+    a.UserAgent = "tsbPhone"
+    ' only for tests with a server of one's own; the certificate is always checked
+    If System.EnvironmentVariable("TSBPHONE_SIP_SERVER") <> "" Then
+      a.Server = System.EnvironmentVariable("TSBPHONE_SIP_SERVER").NthField(":", 1)
+      a.Port = Val(System.EnvironmentVariable("TSBPHONE_SIP_SERVER").NthField(":", 2))
+      a.CertificateFile = New FolderItem(System.EnvironmentVariable("TSBPHONE_SIP_CERT"))
+    End If
+    AddHandler a.StateChanged, AddressOf OnLineState
+    AddHandler a.Log, AddressOf OnLineLog
+    Line = New SipPhone(a)
+    AddHandler Line.CallAdded, AddressOf OnLineCallAdded
+    AddHandler Line.CallChanged, AddressOf OnLineCallChanged
+    AddHandler Line.CallRemoved, AddressOf OnLineCallRemoved
+    AddHandler Line.MediaStarted, AddressOf OnLineMedia
+    LineAudio = New SipAudio
+    AddHandler LineAudio.Error, AddressOf OnLineAudioError
+    Dim user As String = SettingString("sipUser")
+    SipUserField.Text = user
+    If user <> "" And Settings.Lookup("sipOn", False).BooleanValue Then
+      Dim pw As String = StoredPassword(user)
+      If pw <> "" Then LogInLine(user, pw)
+    End If
+  End Sub
+
+  Function PasswordItem(user As String) As KeychainItem
+    Dim k As New KeychainItem
+    k.ServiceName = "tsbPhone sipgate"
+    k.AccountName = user
+    k.Label = "tsbPhone: sipgate " + user
+    Return k
+  End Function
+
+  Function StoredPassword(user As String) As String
+    Try
+      Return System.Keychain.FindPassword(PasswordItem(user))
+    Catch e As KeychainException
+      If e.ErrorNumber <> -25300 Then AddLog("Passwortspeicher: " + e.Message)
+      Return ""
+    End Try
+  End Function
+
+  Sub StorePassword(user As String, pw As String)
+    Try
+      Dim k As KeychainItem = PasswordItem(user)
+      If StoredPassword(user) = "" Then
+        System.Keychain.AddPassword(k, pw)
+      Else
+        k.ChangePassword(pw)
+      End If
+    Catch e As KeychainException
+      SetStatus("Das Passwort konnte nicht gespeichert werden (kein Passwortspeicher). Es gilt nur bis zum Beenden.")
+    End Try
+  End Sub
+
+  Sub LogInLine(user As String, pw As String)
+    Line.Account.User = user
+    Line.Account.Password = pw
+    If Not Line.Account.Start Then SipStatus.Text = Line.Account.LastError
+  End Sub
+
+  Handles Sub SipButton.Action()
+    If Line.Account.State <> "offline" And Line.Account.State <> "refused" Then
+      If LineCall <> Nil Then LineCall.Hangup
+      Line.Account.Stop
+      Settings.Value("sipOn") = False
+      SaveSettings
+      Return
+    End If
+    Dim user As String = SipUserField.Text.Trim
+    Dim pw As String = SipPasswordField.Text
+    If user <> "" And pw <> "" Then
+      StorePassword(user, pw)
+      SipPasswordField.Text = ""
+    ElseIf user <> "" Then
+      pw = StoredPassword(user)
+    End If
+    If user = "" Or pw = "" Then
+      SipStatus.Text = "Bitte SIP-ID und Passwort eingeben."
+      Return
+    End If
+    Settings.Value("sipUser") = user
+    Settings.Value("sipOn") = True
+    SaveSettings
+    LogInLine(user, pw)
+  End Sub
+
+  Handles Sub SipLineCheck.Action()
+    If mFilling Then Return
+    SaveSettings
+    UpdateUI
+  End Sub
+
+  Sub DialLine(number As String)
+    If Line.Dial(number) Then
+      AddLog("sipgate: wähle " + number)
+    Else
+      SetStatus(Line.LastError)
+    End If
+  End Sub
+
+  Sub StartLineAudio(c As SipCall)
+    LineAudio.SpeakerDevice = SpeakerPopup.RowTag(Max(0, SpeakerPopup.ListIndex)).StringValue
+    LineAudio.MicrophoneDevice = MicPopup.RowTag(Max(0, MicPopup.ListIndex)).StringValue
+    LineAudio.UseEchoCancel = EchoCheck.Value
+    LineAudio.SpeakerGain = SpeakerSlider.Value / 100
+    LineAudio.MicrophoneGain = MicSlider.Value / 100
+    LineAudio.MicrophoneMuted = MuteCheck.Value
+    If LineAudio.Start(c.Media) Then AudioInfo.Text = "Ton aktiv: sipgate, verschlüsselt"
+  End Sub
+
+  Sub OnLineState(sender As SipAccount)
+    Select Case sender.State
+    Case "registered"
+      SipStatus.Text = "Angemeldet als " + sender.User
+    Case "connecting", "registering"
+      SipStatus.Text = "Melde an …"
+    Case "waiting"
+      SipStatus.Text = "Nicht angemeldet: " + sender.LastError
+    Case "refused"
+      SipStatus.Text = sender.LastError
+    Case Else
+      SipStatus.Text = "Nicht angemeldet"
+    End Select
+    SipButton.Caption = If(sender.State = "offline" Or sender.State = "refused", "Anmelden", "Abmelden")
+    UpdateUI
+  End Sub
+
+  Sub OnLineLog(sender As SipAccount, message As String)
+    AddLog(message)
+  End Sub
+
+  Sub OnLineCallAdded(sender As SipPhone, c As SipCall)
+    If c.IsRinging Then
+      AddLog("sipgate: Anruf von " + LineName(c))
+      If ActiveCall <> Nil Then
+        Call Beeper.Play(ToneGenerator.Progress(ToneGenerator.CallTone.CallWaiting))
+      Else
+        StartRinging
+      End If
+      NotifyIncoming(LineName(c), c.CallId)
+      Self.Show
+    End If
+    UpdateUI
+  End Sub
+
+  Sub OnLineCallChanged(sender As SipPhone, c As SipCall)
+    If Not AnyRinging Then StopRinging
+    If Not c.IsRinging And c.CallId = mNotifiedCall Then CloseNotification
+    If c.State = "alerting" And Not LineAudio.IsRunning Then
+      ' without announcements from the network we make the ringing tone ourselves
+      Beeper.Looping = True
+      Call Beeper.Play(ToneGenerator.Progress(ToneGenerator.CallTone.RingbackEurope))
+    Else
+      StopBeeper
+    End If
+    UpdateUI
+  End Sub
+
+  Sub StopBeeper()
+    If Beeper.Looping Then Beeper.Stop
+    Beeper.Looping = False
+  End Sub
+
+  Sub OnLineMedia(sender As SipPhone, c As SipCall)
+    StopBeeper
+    StartLineAudio(c)
+  End Sub
+
+  Sub OnLineCallRemoved(sender As SipPhone, c As SipCall)
+    LineAudio.Stop
+    AudioInfo.Text = ""
+    StopBeeper
+    If Not AnyRinging Then StopRinging
+    If c.CallId = mNotifiedCall Then CloseNotification
+    Dim name As String = Book.NameFor(c.Number)
+    If name = "" Then name = c.Name
+    AddHistory(c.IsIncomingCall, c.ConnectedAt <> Nil, c.CreatedAt, c.Number, name, c.DurationSeconds)
+    If c.IsIncomingCall And c.ConnectedAt = Nil Then
+      Call Notifier.Show("Verpasster Anruf", LineName(c), "call-missed", Nil, 1, -1, 0, "call")
+    End If
+    UpdateUI
+    If c.EndReason <> "" Then SetStatus(c.EndReason)
+    If c.Media <> Nil Then AddLog("sipgate: Ende, Pakete " + Str(c.Media.PacketsReceived) + " empfangen, " + Str(c.Media.PacketsLost) + " verloren, " + Str(c.Media.PacketsSent) + " gesendet")
+  End Sub
+
+  Sub OnLineAudioError(sender As SipAudio, message As String)
+    SetStatus("Tonproblem: " + message)
+  End Sub
+
   ' ── display ──
 
   Function StatusText() As String
+    Dim lc As SipCall = LineCall
+    If lc <> Nil Then
+      Dim who As String = LineName(lc)
+      Dim t As String
+      Select Case lc.State
+      Case "incoming"
+        t = "Eingehender Anruf (sipgate): " + who
+      Case "dialing"
+        t = "Wähle " + who + " …"
+      Case "alerting"
+        t = "Es klingelt bei " + who + " …"
+      Case Else
+        t = "Gespräch mit " + who + "   " + FormatDuration(lc.DurationSeconds)
+        If lc.RemoteHold Then t = t + "  (gehalten)"
+      End Select
+      If RingingCall <> Nil Then t = t + EndOfLine + "Anruf auf dem Handy: " + RingingCall.DisplayName
+      Return t
+    End If
+    If SipLineCheck.Value And ActiveCall = Nil And RingingCall = Nil Then
+      Return If(LineReady, "Bereit (sipgate)", "sipgate ist nicht angemeldet.")
+    End If
     If Svc = Nil Or Not Svc.IsAvailable Then Return "PipeWire-Telefoniedienst nicht gefunden (PipeWire ≥ 1.4 mit WirePlumber nötig)."
     Dim g As PhoneGateway = CurrentGateway
     If g = Nil Then Return "Kein Telefon verbunden. Telefon koppeln, auswählen und „Verbinden“."
@@ -715,10 +1179,11 @@ Window PhoneWindow
     ConnectButton.Active = (p <> Nil) And mConnecting = Nil
     Dim r As PhoneCall = RingingCall
     Dim a As PhoneCall = ActiveCall
-    CallButton.Active = g <> Nil And a = Nil And r = Nil
-    AnswerButton.Active = r <> Nil
-    HangupButton.Active = a <> Nil Or r <> Nil
-    If a = Nil And r <> Nil Then
+    Dim canDial As Boolean = If(SipLineCheck.Value, LineReady, g <> Nil)
+    CallButton.Active = canDial And a = Nil And r = Nil And LineCall = Nil
+    AnswerButton.Active = AnyRinging
+    HangupButton.Active = a <> Nil Or r <> Nil Or LineCall <> Nil
+    If LineRinging Or (a = Nil And r <> Nil And LineCall = Nil) Then
       HangupButton.Caption = "Ablehnen"
     Else
       HangupButton.Caption = "Auflegen"
@@ -765,23 +1230,19 @@ Window PhoneWindow
 
   ' ── history ──
 
-  Sub AddHistory(c As PhoneCall)
+  Sub AddHistory(incoming As Boolean, answered As Boolean, at As DateTime, number As String, name As String, seconds As Integer)
     Dim kind As String
-    If c.IsIncomingCall Then
-      If c.ConnectedAt = Nil Then
-        kind = "verpasst"
-      Else
-        kind = "eingehend"
-      End If
+    If incoming Then
+      kind = If(answered, "eingehend", "verpasst")
     Else
       kind = "ausgehend"
     End If
     Dim e As New JSONItem
-    e.Value("time") = c.CreatedAt.SecondsFrom1970
+    e.Value("time") = at.SecondsFrom1970
     e.Value("kind") = kind
-    e.Value("number") = c.Number
-    e.Value("name") = c.Name
-    e.Value("seconds") = c.DurationSeconds
+    e.Value("number") = number
+    e.Value("name") = name
+    e.Value("seconds") = seconds
     History.AddAt(0, e)
     While History.Count > 200
       History.RemoveAt(History.Count - 1)
@@ -798,6 +1259,7 @@ Window PhoneWindow
       Dim when As String = Format(d.Day, "00") + "." + Format(d.Month, "00") + ". " + Format(d.Hour, "00") + ":" + Format(d.Minute, "00")
       Dim who As String = e.Lookup("name", "").StringValue
       Dim num As String = e.Lookup("number", "").StringValue
+      If who = "" Then who = Book.NameFor(num)
       If who = "" Then
         who = num
       ElseIf num <> "" Then
@@ -875,6 +1337,7 @@ Window PhoneWindow
     EchoCheck.Value = Settings.Lookup("echo", False).BooleanValue
     SpeakerSlider.Value = Settings.Lookup("speakerGain", 100).IntegerValue
     MicSlider.Value = Settings.Lookup("micGain", 100).IntegerValue
+    SipLineCheck.Value = Settings.Lookup("sipLine", False).BooleanValue
     mFilling = False
   End Sub
 
@@ -883,6 +1346,7 @@ Window PhoneWindow
     Settings.Value("speaker") = SpeakerPopup.RowTag(Max(0, SpeakerPopup.ListIndex)).StringValue
     Settings.Value("microphone") = MicPopup.RowTag(Max(0, MicPopup.ListIndex)).StringValue
     Settings.Value("echo") = EchoCheck.Value
+    Settings.Value("sipLine") = SipLineCheck.Value
     Settings.Value("speakerGain") = SpeakerSlider.Value
     Settings.Value("micGain") = MicSlider.Value
     Dim p As BluetoothPhoneInfo = SelectedPhone

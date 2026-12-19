@@ -1,0 +1,512 @@
+Class SipCall
+  ' One call of a SipPhone: signalling (INVITE dialog) and its encrypted sound (Media).
+  ' States as in PhoneCall: dialing, alerting, incoming, active, disconnected.
+
+  Event Changed()
+  Event Ended()
+  ' Sound starts (also the announcements before the other side answers).
+  Event MediaStarted()
+
+  Property Number As String
+  Property Name As String
+  Property IsIncomingCall As Boolean
+  Property CreatedAt As DateTime
+  Property ConnectedAt As DateTime
+  Property EndedAt As DateTime
+  ' Why the call ended, for display ("" = normally).
+  Property EndReason As String
+  Property CallId As String
+  ' The other side has put the call on hold.
+  Property RemoteHold As Boolean
+  ' Give up when the server does not react to a call (seconds).
+  Property TimeoutSeconds As Integer = 32
+
+  Private Property mAccount As SipAccount
+  Private Property mState As String
+  Private Property mMedia As RtpSession
+  Private Property mMediaRunning As Boolean
+  Private Property mLocal As SdpMedia
+  Private Property mSdpVersion As Integer
+  Private Property mInvite As SipMessage
+  Private Property mSequence As Integer
+  Private Property mLocalParty As String
+  Private Property mRemoteParty As String
+  Private Property mTarget As String
+  Private Property mRoutes() As String
+  Private Property mTried As Boolean
+  Private Property mCancel As Boolean
+  Private Property mGotProvisional As Boolean
+  Private Property mAck As SipMessage
+  Private Property mByeTried As Boolean
+  Private Property mTimer As SipTimer
+  Private Property mDeadline As Double
+
+  Sub Constructor(account As SipAccount)
+    mAccount = account
+    CreatedAt = DateTime.Now
+    mTimer = New SipTimer
+    mTimer.Target = New WeakRef(Self)
+    mTimer.Period = 500
+    mTimer.Mode = Timer.ModeMultiple
+  End Sub
+
+  Sub Destructor()
+    If mTimer <> Nil Then mTimer.Mode = Timer.ModeOff
+    If mMedia <> Nil Then mMedia.Close
+  End Sub
+
+  Computed State As String
+    Get
+      Return mState
+    End Get
+  End Computed
+
+  Computed Media As RtpSession
+    Get
+      Return mMedia
+    End Get
+  End Computed
+
+  Computed IsRinging As Boolean
+    Get
+      Return mState = "incoming"
+    End Get
+  End Computed
+
+  Computed DurationSeconds As Integer
+    Get
+      If ConnectedAt = Nil Then Return 0
+      Dim stopAt As DateTime = EndedAt
+      If stopAt = Nil Then stopAt = DateTime.Now
+      Return stopAt.SecondsFrom1970 - ConnectedAt.SecondsFrom1970
+    End Get
+  End Computed
+
+  ' ── actions ──
+
+  Function Dial(target As String) As Boolean
+    ' target: digits (checked by SipPhone)
+    Number = target
+    CallId = SipAccount.Token(16)
+    mTarget = "sip:" + target + "@" + mAccount.Domain
+    mLocalParty = "<sip:" + mAccount.User + "@" + mAccount.Domain + ">;tag=" + SipAccount.Token(8)
+    mRemoteParty = "<" + mTarget + ">"
+    If Not OpenMedia Then Return False
+    mState = "dialing"
+    SendInvite("", "")
+    StartClock
+    Return True
+  End Function
+
+  Function Answer() As Boolean
+    If mState <> "incoming" Then Return False
+    Dim remote As SdpMedia
+    If mInvite.Body <> "" Then
+      remote = SdpMedia.Parse(mInvite.Body)
+      If Not Usable(remote) Then
+        Refuse(488, "Not Acceptable Here", "Die Gegenstelle bietet keinen passenden verschlüsselten Ton an.")
+        Return False
+      End If
+    End If
+    If Not OpenMedia Then
+      Refuse(500, "Server Internal Error", "Kein Netzwerkanschluss für den Ton frei.")
+      Return False
+    End If
+    If remote <> Nil Then mLocal.CryptoTag = remote.CryptoTag
+    SendOk(mInvite, remote)
+    If remote <> Nil Then UseRemote(remote)
+    ConnectedAt = DateTime.Now
+    SetState("active")
+    StartClock   ' until the ACK
+    Return True
+  End Function
+
+  Sub Hangup()
+    ' Ends, cancels or rejects the call.
+    Select Case mState
+    Case "incoming"
+      Refuse(486, "Busy Here", "")
+    Case "dialing", "alerting"
+      mCancel = True
+      ' a request may only be cancelled after the first reaction to it
+      If mGotProvisional Then SendCancel
+      StartClock
+      StopMedia
+    Case "active"
+      SendBye
+      Finish("")
+    End Select
+  End Sub
+
+  Function SendTones(tones As String) As Boolean
+    If mMedia = Nil Or Not mMediaRunning Then Return False
+    Return mMedia.SendTones(tones)
+  End Function
+
+  ' ── messages from the server (called by SipPhone) ──
+
+  Sub Incoming(request As SipMessage)
+    ' The INVITE of a new call.
+    mInvite = request
+    IsIncomingCall = True
+    CallId = request.Header("Call-ID")
+    ReadCaller(request)
+    mLocalParty = request.Header("To") + ";tag=" + SipAccount.Token(8)
+    mRemoteParty = request.Header("From")
+    mTarget = UriOf(request.Header("Contact"))
+    mRoutes = request.Headers("Record-Route")
+    mState = "incoming"
+    Dim r As SipMessage = Response(request, 180, "Ringing")
+    r.Add("Contact", mAccount.ContactUri)
+    mAccount.Send(r)
+  End Sub
+
+  Sub HandleRequest(m As SipMessage)
+    Select Case m.Method
+    Case "ACK"
+      mDeadline = 0
+      If m.Body <> "" And mState = "active" Then
+        Dim late As SdpMedia = SdpMedia.Parse(m.Body)
+        If Usable(late) Then UseRemote(late)
+      End If
+    Case "CANCEL"
+      mAccount.Send(m.NewResponse(200, "OK"))
+      If mState = "incoming" Then
+        mAccount.Send(Response(mInvite, 487, "Request Terminated"))
+        Finish("")
+      End If
+    Case "BYE"
+      mAccount.Send(m.NewResponse(200, "OK"))
+      Finish("")
+    Case "INVITE"
+      ' a change of the running call: hold, new address, or only a sign of life
+      If mState <> "active" Then
+        mAccount.Send(m.NewResponse(491, "Request Pending"))
+        Return
+      End If
+      Dim remote As SdpMedia
+      If m.Body <> "" Then
+        remote = SdpMedia.Parse(m.Body)
+        If Not Usable(remote) Then
+          mAccount.Send(m.NewResponse(488, "Not Acceptable Here"))
+          Return
+        End If
+        mLocal.CryptoTag = remote.CryptoTag
+      End If
+      SendOk(m, remote)
+      If remote <> Nil Then UseRemote(remote)
+      RaiseEvent Changed
+    Case "UPDATE"
+      If m.Body = "" Then
+        Dim r As SipMessage = m.NewResponse(200, "OK")
+        r.Add("Contact", mAccount.ContactUri)
+        mAccount.Send(r)
+      Else
+        mAccount.Send(m.NewResponse(488, "Not Acceptable Here"))
+      End If
+    Case "INFO", "NOTIFY", "MESSAGE"
+      mAccount.Send(m.NewResponse(200, "OK"))
+    Case Else
+      mAccount.Send(m.NewResponse(501, "Not Implemented"))
+    End Select
+  End Sub
+
+  Sub HandleResponse(m As SipMessage)
+    If m.CSeqMethod = "BYE" Then
+      If (m.StatusCode = 401 Or m.StatusCode = 407) And Not mByeTried Then
+        mByeTried = True
+        SendWithPassword(m, "BYE")
+      End If
+      Return
+    End If
+    If m.CSeqMethod <> "INVITE" Or IsIncomingCall Or m.CSeqNumber <> InviteNumber Then Return
+    Select Case m.StatusCode
+    Case 100 To 199
+      mGotProvisional = True
+      If mCancel Then
+        SendCancel
+        Return
+      End If
+      If m.StatusCode = 100 Then Return
+      mDeadline = 0   ' it rings as long as the server lets it
+      If m.Body <> "" Then
+        Dim early As SdpMedia = SdpMedia.Parse(m.Body)
+        If Usable(early) Then UseRemote(early)
+      End If
+      If m.StatusCode = 180 Or m.StatusCode = 183 Then SetState("alerting")
+    Case 200 To 299
+      If mAck <> Nil Then
+        mAccount.Send(mAck)   ' our confirmation was lost
+        Return
+      End If
+      mRemoteParty = m.Header("To")
+      If m.Header("Contact") <> "" Then mTarget = UriOf(m.Header("Contact"))
+      Dim rr() As String = m.Headers("Record-Route")
+      mRoutes.RemoveAll
+      For i As Integer = rr.LastIndex To 0 Step -1
+        mRoutes.Add(rr(i))
+      Next
+      mAck = InDialog("ACK", mInvite.CSeqNumber)
+      mAccount.Send(mAck)
+      mDeadline = 0
+      If mState = "disconnected" Or mCancel Then
+        ' answered in the moment we cancelled
+        SendBye
+        Finish("")
+        Return
+      End If
+      Dim remote As SdpMedia
+      If m.Body <> "" Then remote = SdpMedia.Parse(m.Body)
+      If remote = Nil And mMediaRunning Then
+        ' the description came earlier (183)
+      ElseIf Usable(remote) Then
+        UseRemote(remote)
+      Else
+        SendBye
+        Finish("Die Gegenstelle bietet keinen passenden verschlüsselten Ton an.")
+        Return
+      End If
+      ConnectedAt = DateTime.Now
+      SetState("active")
+    Case Else
+      SendFailureAck(m)
+      If (m.StatusCode = 401 Or m.StatusCode = 407) And Not mTried And Not mCancel Then
+        mTried = True
+        SendWithPassword(m, "INVITE")
+      ElseIf mCancel Then
+        Finish("")
+      Else
+        Finish(ReasonText(m.StatusCode, m.Reason))
+      End If
+    End Select
+  End Sub
+
+  Sub Tick()
+    ' Internal (SipTimer).
+    If mDeadline = 0 Or System.Microseconds < mDeadline Then Return
+    mDeadline = 0
+    If mState = "active" Then
+      SendBye   ' our answer was never confirmed
+    End If
+    If mState <> "disconnected" Then Finish(If(mCancel, "", "Keine Antwort vom Server."))
+  End Sub
+
+  ' ── sending ──
+
+  Private Function InviteNumber() As Integer
+    If mInvite = Nil Then Return -1
+    Return mInvite.CSeqNumber
+  End Function
+
+  Private Sub SendInvite(authName As String, authValue As String)
+    mSequence = mSequence + 1
+    Dim m As SipMessage = InDialog("INVITE", mSequence)
+    If authName <> "" Then m.Add(authName, authValue)
+    m.Add("Contact", mAccount.ContactUri)
+    m.Add("Allow", "INVITE, ACK, CANCEL, BYE, OPTIONS, UPDATE, INFO")
+    m.Add("Content-Type", "application/sdp")
+    m.Body = mLocal.ToString(mSdpVersion)
+    mInvite = m
+    mGotProvisional = False
+    mAccount.Send(m)
+  End Sub
+
+  Private Function InDialog(method As String, sequence As Integer) As SipMessage
+    Dim m As SipMessage = SipMessage.NewRequest(method, mTarget)
+    m.Add("Via", mAccount.NewVia)
+    m.Add("Max-Forwards", "70")
+    For Each r As String In mRoutes
+      m.Add("Route", r)
+    Next
+    m.Add("From", mLocalParty)
+    m.Add("To", mRemoteParty)
+    m.Add("Call-ID", CallId)
+    m.Add("CSeq", Str(sequence) + " " + method)
+    m.Add("User-Agent", mAccount.UserAgent)
+    Return m
+  End Function
+
+  Private Sub SendFailureAck(response As SipMessage)
+    ' belongs to the INVITE itself: same Via
+    Dim m As SipMessage = SipMessage.NewRequest("ACK", mInvite.Uri)
+    m.Add("Via", mInvite.Header("Via"))
+    m.Add("Max-Forwards", "70")
+    m.Add("From", mInvite.Header("From"))
+    m.Add("To", response.Header("To"))
+    m.Add("Call-ID", CallId)
+    m.Add("CSeq", Str(mInvite.CSeqNumber) + " ACK")
+    mAccount.Send(m)
+  End Sub
+
+  Private Sub SendCancel()
+    Dim m As SipMessage = SipMessage.NewRequest("CANCEL", mInvite.Uri)
+    m.Add("Via", mInvite.Header("Via"))
+    m.Add("Max-Forwards", "70")
+    m.Add("From", mInvite.Header("From"))
+    m.Add("To", mInvite.Header("To"))
+    m.Add("Call-ID", CallId)
+    m.Add("CSeq", Str(mInvite.CSeqNumber) + " CANCEL")
+    mAccount.Send(m)
+  End Sub
+
+  Private Sub SendBye()
+    mSequence = mSequence + 1
+    mAccount.Send(InDialog("BYE", mSequence))
+  End Sub
+
+  Private Sub SendWithPassword(response As SipMessage, method As String)
+    Dim proxy As Boolean = (response.StatusCode = 407)
+    Dim challenge As String
+    For Each c As String In response.Headers(If(proxy, "Proxy-Authenticate", "WWW-Authenticate"))
+      If challenge = "" And SipDigest.Supported(c) Then challenge = c
+    Next
+    If challenge = "" Then
+      If method = "INVITE" Then Finish("Der Server verlangt ein unbekanntes Anmeldeverfahren.")
+      Return
+    End If
+    Dim name As String = If(proxy, "Proxy-Authorization", "Authorization")
+    Dim value As String = SipDigest.Answer(challenge, method, mTarget, mAccount.User, mAccount.Password)
+    If method = "INVITE" Then
+      SendInvite(name, value)
+    Else
+      mSequence = mSequence + 1
+      Dim m As SipMessage = InDialog(method, mSequence)
+      m.Add(name, value)
+      mAccount.Send(m)
+    End If
+  End Sub
+
+  Private Function Response(request As SipMessage, code As Integer, reason As String) As SipMessage
+    ' A response with our tag, which makes the call a dialog.
+    Dim tag As String = SipMessage.Parameter(mLocalParty, "tag")
+    Return request.NewResponse(code, reason, tag)
+  End Function
+
+  Private Sub SendOk(request As SipMessage, remote As SdpMedia)
+    mSdpVersion = mSdpVersion + 1
+    mLocal.Direction = "sendrecv"
+    If remote <> Nil Then
+      ' answer with the codec the other side prefers
+      mLocal.Codecs = Array(remote.Codecs(0))
+      mLocal.DtmfType = remote.DtmfType
+      Select Case remote.Direction
+      Case "sendonly"
+        mLocal.Direction = "recvonly"
+      Case "recvonly"
+        mLocal.Direction = "sendonly"
+      Case "inactive"
+        mLocal.Direction = "inactive"
+      End Select
+    End If
+    Dim r As SipMessage = Response(request, 200, "OK")
+    r.Add("Contact", mAccount.ContactUri)
+    r.Add("Allow", "INVITE, ACK, CANCEL, BYE, OPTIONS, UPDATE, INFO")
+    r.Add("Content-Type", "application/sdp")
+    r.Body = mLocal.ToString(mSdpVersion)
+    mAccount.Send(r)
+  End Sub
+
+  Private Sub Refuse(code As Integer, reason As String, shown As String)
+    mAccount.Send(Response(mInvite, code, reason))
+    Finish(shown)
+  End Sub
+
+  ' ── sound ──
+
+  Private Function OpenMedia() As Boolean
+    mLocal = SdpMedia.NewLocal(mAccount.LocalAddress, 0)
+    mMedia = New RtpSession(mLocal.Key)
+    mLocal.Port = mMedia.Open
+    If mLocal.Port = 0 Then EndReason = "Kein Netzwerkanschluss für den Ton frei."
+    Return mLocal.Port > 0
+  End Function
+
+  Private Shared Function Usable(m As SdpMedia) As Boolean
+    ' Never without encryption.
+    If m = Nil Then Return False
+    Return m.Key <> "" And m.Codecs.Count > 0 And m.Port > 0 And m.Address <> ""
+  End Function
+
+  Private Sub UseRemote(m As SdpMedia)
+    mMedia.SetRemote(m)
+    RemoteHold = (m.Direction = "sendonly" Or m.Direction = "inactive")
+    If Not mMediaRunning Then
+      mMediaRunning = True
+      RaiseEvent MediaStarted
+    End If
+  End Sub
+
+  Private Sub StopMedia()
+    If mMedia <> Nil Then mMedia.Close
+    mMediaRunning = False
+  End Sub
+
+  ' ── helpers ──
+
+  Private Sub StartClock()
+    mDeadline = System.Microseconds + TimeoutSeconds * 1000000.0
+  End Sub
+
+  Private Sub SetState(s As String)
+    If mState = s Then Return
+    mState = s
+    RaiseEvent Changed
+  End Sub
+
+  Private Sub Finish(reason As String)
+    If mState = "disconnected" Then Return
+    StopMedia
+    mTimer.Mode = Timer.ModeOff
+    If EndReason = "" Then EndReason = reason
+    EndedAt = DateTime.Now
+    SetState("disconnected")
+    RaiseEvent Ended
+  End Sub
+
+  Private Sub ReadCaller(m As SipMessage)
+    ' "Name" <sip:number@host>
+    Dim f As String = m.Header("From")
+    Dim lt As Integer = f.IndexOf("<")
+    Dim shown As String
+    If lt > 0 Then shown = f.Left(lt).Trim.ReplaceAll("""", "")
+    Dim u As String = UriOf(f)
+    u = u.Middle(u.IndexOf(":") + 1).NthField("@", 1).NthField(";", 1)
+    If u.Lowercase = "anonymous" Then Return
+    Number = PhoneNumber(u)
+    If shown <> u And shown.Lowercase <> "anonymous" And PhoneNumber(shown) <> Number Then Name = shown
+  End Sub
+
+  Private Shared Function PhoneNumber(s As String) As String
+    ' Digits with an optional "+"; anything else is shown as it is.
+    Dim r As String = s
+    If r.BeginsWith("49") And r.Length > 8 Then r = "+" + r
+    If r.BeginsWith("00") Then r = "+" + r.Middle(2)
+    Return r
+  End Function
+
+  Private Shared Function UriOf(value As String) As String
+    Dim lt As Integer = value.IndexOf("<")
+    Dim gt As Integer = value.IndexOf(">")
+    If lt >= 0 And gt > lt Then Return value.Middle(lt + 1, gt - lt - 1)
+    Return value.NthField(";", 1).Trim
+  End Function
+
+  Private Shared Function ReasonText(code As Integer, reason As String) As String
+    Select Case code
+    Case 486, 600
+      Return "Besetzt"
+    Case 404, 484, 604
+      Return "Nummer nicht vergeben"
+    Case 408, 480
+      Return "Nicht erreichbar"
+    Case 603
+      Return "Abgelehnt"
+    Case 488
+      Return "Kein gemeinsames Tonformat (488)"
+    Case 401, 403, 407
+      Return "Vom Anbieter nicht erlaubt (" + Str(code) + ")"
+    Case Else
+      Return Str(code) + " " + reason
+    End Select
+  End Function
+End Class

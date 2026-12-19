@@ -105,7 +105,7 @@ Class AudioInput Implements AudioPumpClient
       LastError = "Could not create the stream: " + AudioSystem.ContextErrorText
       Return False
     End If
-    Dim frag As UInt32 = Max(5, FragmentMs) * mRate \ 1000 * mChannels * 2
+    Dim frag As UInt32 = AudioBuffer.BytesForMs(Max(5, FragmentMs), mRate, mChannels)
     Dim attr As MemoryBlock = PulseAPI.BufferAttr(PulseAPI.kDefault, PulseAPI.kDefault, PulseAPI.kDefault, PulseAPI.kDefault, frag)
     Dim rc As Int32
     If Device = "" Then

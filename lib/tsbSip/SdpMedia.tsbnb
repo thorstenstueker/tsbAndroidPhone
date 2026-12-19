@@ -1,0 +1,113 @@
+Class SdpMedia
+  ' The audio part of a session description (SDP, RFC 4566) with the SRTP key (SDES, RFC 4568).
+
+  Const kSuite As String = "AES_CM_128_HMAC_SHA1_80"
+
+  Property Address As String
+  Property Port As Integer
+  ' RTP payload types in order of preference (only the supported ones: 8 and 0).
+  Property Codecs() As Integer
+  ' Payload type of key tones (telephone-event); -1: not supported by the other side.
+  Property DtmfType As Integer = -1
+  ' Master key and salt (30 bytes); "" if the other side offers no usable encryption.
+  Property Key As String
+  Property CryptoTag As String = "1"
+  ' sendrecv, sendonly, recvonly, inactive
+  Property Direction As String = "sendrecv"
+
+  Shared Function NewLocal(address As String, port As Integer) As SdpMedia
+    Dim m As New SdpMedia
+    m.Address = address
+    m.Port = port
+    m.Codecs = Array(8, 0)
+    m.DtmfType = 101
+    m.Key = Crypto.GenerateRandomBytes(30)
+    Return m
+  End Function
+
+  Function ToString(version As Integer) As String
+    Dim l() As String
+    Dim types As String
+    For Each c As Integer In Codecs
+      types = types + " " + Str(c)
+    Next
+    If DtmfType >= 0 Then types = types + " " + Str(DtmfType)
+    l.Add("v=0")
+    l.Add("o=- 1 " + Str(version) + " IN IP4 " + Address)
+    l.Add("s=-")
+    l.Add("c=IN IP4 " + Address)
+    l.Add("t=0 0")
+    l.Add("m=audio " + Str(Port) + " RTP/SAVP" + types)
+    l.Add("a=crypto:" + CryptoTag + " " + kSuite + " inline:" + EncodeBase64(Key, 0))
+    For Each c As Integer In Codecs
+      l.Add("a=rtpmap:" + Str(c) + If(c = 8, " PCMA/8000", " PCMU/8000"))
+    Next
+    If DtmfType >= 0 Then
+      l.Add("a=rtpmap:" + Str(DtmfType) + " telephone-event/8000")
+      l.Add("a=fmtp:" + Str(DtmfType) + " 0-15")
+    End If
+    l.Add("a=ptime:20")
+    l.Add("a=" + Direction)
+    Return Join(l, Chr(13) + Chr(10)) + Chr(13) + Chr(10)
+  End Function
+
+  Shared Function Parse(text As String) As SdpMedia
+    ' Nil if there is no audio part. Check Key, Codecs and Port before using it.
+    Dim m As SdpMedia
+    Dim sessionAddress, sessionDirection As String
+    Dim other As Boolean
+    For Each line As String In text.ReplaceAll(Chr(13), "").Split(Chr(10))
+      Dim value As String = line.Middle(2)
+      Select Case line.Left(2)
+      Case "m="
+        Dim p() As String = value.Split(" ")
+        other = (m <> Nil) Or p(0) <> "audio"
+        If Not other And p.Count > 3 Then
+          m = New SdpMedia
+          m.Address = sessionAddress
+          If sessionDirection <> "" Then m.Direction = sessionDirection
+          m.Port = Val(p(1).NthField("/", 1))
+          For i As Integer = 3 To p.LastIndex
+            If p(i) = "8" Or p(i) = "0" Then m.Codecs.Add(Val(p(i)))
+          Next
+        End If
+      Case "c="
+        If m = Nil Then
+          sessionAddress = value.NthField(" ", 3).NthField("/", 1)
+        ElseIf Not other Then
+          m.Address = value.NthField(" ", 3).NthField("/", 1)
+        End If
+      Case "a="
+        If other Then Continue
+        Select Case value
+        Case "sendrecv", "sendonly", "recvonly", "inactive"
+          If m = Nil Then
+            sessionDirection = value
+          Else
+            m.Direction = value
+          End If
+        End Select
+        If m <> Nil Then
+          If value.BeginsWith("rtpmap:") And value.Lowercase.IndexOf(" telephone-event/8000") > 0 Then m.DtmfType = Val(value.Middle(7))
+          If value.BeginsWith("crypto:") And m.Key = "" Then m.ReadCrypto(value.Middle(7))
+        End If
+      End Select
+    Next
+    Return m
+  End Function
+
+  Private Sub ReadCrypto(value As String)
+    Dim p() As String = value.Split(" ")
+    If p.Count <> 3 Then Return                       ' session parameters are not supported
+    If p(1) <> kSuite Or Not p(2).BeginsWith("inline:") Then Return
+    Dim parts() As String = p(2).Middle(7).Split("|")
+    ' |lifetime is harmless, |MKI:length would change the packets
+    For i As Integer = 1 To parts.LastIndex
+      If parts(i).IndexOf(":") >= 0 Then Return
+    Next
+    Dim k As String = DecodeBase64(parts(0))
+    If LenB(k) <> 30 Then Return
+    Key = k
+    CryptoTag = p(0)
+  End Sub
+End Class

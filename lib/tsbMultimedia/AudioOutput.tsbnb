@@ -109,7 +109,7 @@ Class AudioOutput Implements AudioPumpClient
       LastError = "Could not create the stream: " + AudioSystem.ContextErrorText
       Return False
     End If
-    Dim tlen As UInt32 = Max(5, LatencyMs) * mRate \ 1000 * mChannels * 2
+    Dim tlen As UInt32 = AudioBuffer.BytesForMs(Max(5, LatencyMs), mRate, mChannels)
     ' prebuf = 0: start at once and never pause on an underrun. With the default (prebuf =
     ' tlength) every short underrun stops playback until the buffer is full again, and the
     ' stream falls behind real time - fatal for live audio at low latency.
@@ -277,7 +277,7 @@ Class AudioOutput Implements AudioPumpClient
   Private Sub LimitQueue()
     If MaxQueueMs <= 0 Then Return
     Dim frameBytes As Integer = mChannels * 2
-    Dim limit As Integer = MaxQueueMs * mRate \ 1000 * frameBytes
+    Dim limit As Integer = AudioBuffer.BytesForMs(MaxQueueMs, mRate, mChannels)
     While mQueuedBytes > limit And mQueue.Count > 0
       Dim excess As Integer = mQueuedBytes - limit
       Dim head As MemoryBlock = mQueue(0)

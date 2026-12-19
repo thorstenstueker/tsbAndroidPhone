@@ -12,8 +12,8 @@ die man in jedes tsbNeoBasic-Projekt einbinden kann.
 Die Pakete gibt es unter [Releases](https://github.com/thorstenstueker/tsbAndroidPhone/releases):
 
 ```sh
-sudo dnf install ./tsbphone-1.0.0-1.x86_64.rpm        # Fedora, openSUSE, RHEL-Familie
-sudo apt install ./tsbphone_1.0.0-1_amd64.deb         # Debian 13, Ubuntu 25.04 und neuer
+sudo dnf install ./tsbphone-1.1.0-1.x86_64.rpm        # Fedora, openSUSE, RHEL-Familie
+sudo apt install ./tsbphone_1.1.0-1_amd64.deb         # Debian 13, Ubuntu 25.04 und neuer
 ```
 
 Danach steht **tsbPhone** im Startmenü. Voraussetzung ist PipeWire 1.4 oder neuer mit
@@ -27,7 +27,7 @@ erfüllt die Anforderungen des EU Cyber Resilience Act (Felder nach BSI TR-03183
 enthält:
 
 - das Programm mit Version, Lizenz und SHA-512,
-- die drei Bibliotheken dieses Repos,
+- die vier Bibliotheken dieses Repos,
 - die statisch gelinkte tsbNeoBasic-Laufzeit mit allen Rust-Crates (Version, Lizenz,
   Autoren, SHA-512),
 - die Systembibliotheken und Dienste, die zur Laufzeit gebraucht werden.
@@ -124,6 +124,9 @@ toPhone.Mute = True                      ' Stummschalten
   kurzen Unterversorgung, bis der Puffer wieder voll ist. Ein Live-Stream fällt dabei
   hinter die Echtzeit zurück. Gemessen: bei 40 ms Latenz gingen ohne den Fix 22 % des
   Audios verloren, mit dem Fix 0 Frames.
+* **Klingelton mit Rolle `phone`, nicht `event`.** `event`-Streams bekommen die Lautstärke der
+  Benachrichtigungstöne des Desktops. Die kann über 100 % liegen (KDE: 150 % = +10,6 dB) und
+  übersteuert dann.
 * **Unbekannte Geräte werden abgelehnt.** PipeWire leitet einen Stream für ein unbekanntes
   Gerät stillschweigend auf das Standardgerät um. `Open` prüft das tatsächliche Gerät.
 
@@ -131,7 +134,7 @@ toPhone.Mute = True                      ' Stummschalten
 
 ```sh
 T=~/Schreibtisch/tsbNeoBasic-linux-x64/tsbneobasic     # tsbneobasic 27.0.0
-$T run tests/MultimediaTests/MultimediaTests.tsbnbproj        # 57 Tests ohne Soundgerät
+$T run tests/MultimediaTests/MultimediaTests.tsbnbproj        # 58 Tests ohne Soundgerät
 tests/MultimediaTests/build/linux-x64/multimediatests --live  # +20 Tests mit echten Geräten
 $T build examples/AudioDemo/AudioDemo.tsbnbproj
 examples/AudioDemo/build/linux-x64/audiodemo devices | ring melody | dtmf 0800123 | record 5 a.wav | play a.wav | loopback 10
@@ -156,14 +159,38 @@ Seriennummer selbst zu, ohne libdbus-Callbacks.
 (Dial, SendTones, HangupAll, HoldAndAnswer, Lautstärken, Audio-Zustand und Codec),
 `PhoneCall` (Answer, Hangup, Nummer, Name, Zustand, Dauer), `CallAudio` (Bluetooth ↔
 Lautsprecher/Mikrofon, optional mit Echo-Unterdrückung), `BluetoothPhones` (BlueZ:
-gekoppelte Telefone, Verbinden, Trennen).
+gekoppelte Telefone, Verbinden, Trennen), `PhoneBook` (Kontakte des Telefons über Bluetooth
+PBAP und `org.bluez.obex`: Laden, Suchen, Name zu einer Nummer, lokale Kopie),
+`PhoneContact` (Nummernvergleich: `0171…` = `+49171…`), `VCardReader` (vCard 2.1 bis 4.0).
+
+## tsbSip (`lib/tsbSip`)
+
+SIP-Client für Internet-Telefonie (sipgate), ohne fremde Bibliothek. Braucht tsbMultimedia.
+
+| Item | Zweck |
+|---|---|
+| `SipPhone`, `SipCall` | Anrufe: wählen, annehmen, ablehnen, auflegen, Tonwahl, Halten durch die Gegenseite. Ein Gespräch zur Zeit, weitere Anrufer hören „besetzt“ |
+| `SipAccount` | Anmeldung über TLS: Erneuern, Wiederverbinden nach Netzausfall und Standby, bestätigtes Abmelden (damit die Rufumleitung des Anbieters sofort greift) |
+| `SipAudio` | Mikrofon und Lautsprecher am Gespräch |
+| `RtpSession`, `SrtpStream`, `Aes128`, `G711`, `SdpMedia` | Ton: RTP, immer mit SRTP verschlüsselt (AES_CM_128_HMAC_SHA1_80, Schlüssel per SDES), A-law und µ-law, Tonwahl nach RFC 4733 |
+| `SipMessage`, `SipDigest`, `SipConnection` | Nachrichten, Passwortverfahren (MD5, SHA-256), Verbindung |
+
+Unverschlüsselter Ton wird abgelehnt. AES, SRTP und die Passwortverfahren sind gegen die Testwerte
+aus FIPS 197, RFC 3711, libsrtp, RFC 2617 und RFC 7616 geprüft. `tests/SipCheck` ruft mit einem
+echten Konto an (Passwort aus dem Passwortspeicher), z. B. sipgates Testnummer 10000.
+
+Noch offen: selbst halten, weiterverbinden, zweites Gespräch, Breitband-Ton.
 
 ## Die App (`apps/tsbPhone`)
 
 Wähltastatur, Anrufen, Annehmen, Ablehnen und Auflegen, Halten/Wechseln, Stummschalten,
 Geräte- und Pegelanzeige, Echo-Unterdrückung, Klingelton,
-Benachrichtigung mit „Annehmen/Ablehnen“, Anrufliste. Einstellungen, Anrufliste und
-Protokoll liegen in `~/.config/tsbPhone/`.
+Benachrichtigung mit „Annehmen/Ablehnen“, Anrufliste, Kontakte des Telefons mit Suche und
+Namensanzeige bei Anrufen, sipgate als zweite Leitung. Einstellungen, Anrufliste, Kontakte (nur für den Benutzer lesbar)
+und Protokoll liegen in `~/.config/tsbPhone/`.
+
+Das Fenster hat ein dunkles Glas-Thema: `GlassTheme` legt ein GTK-Stylesheet über das dunkle
+Desktop-Thema und zeichnet die Glasflächen. Das Glas ist gemalt, der Desktop scheint nicht durch.
 
 Aus dem Quelltext bauen (braucht den tsbNeoBasic-Compiler):
 
@@ -186,9 +213,13 @@ mit Icon selbst, weil `BevelButton.Icon` in der Linux-Laufzeit noch nicht darges
 
 | Test | Aufruf | Stand |
 |---|---|---|
-| tsbMultimedia | `tests/MultimediaTests` (`--live` mit Geräten) | 57 + 20 bestanden |
+| tsbMultimedia | `tests/MultimediaTests` (`--live` mit Geräten) | 58 + 20 bestanden |
 | tsbDBus | `tests/DBusTests` (`--notify`) | 15 bestanden |
 | tsbTelephony gegen simuliertes Telefon | `dbus-run-session -- tests/TelephonyMock/run-tests.sh` | 35 bestanden |
+| Telefonbuch gegen simulierten OBEX-Dienst | `dbus-run-session -- tests/PhoneBookTests/run-tests.sh` | 24 bestanden |
+| tsbSip: Grundlagen und Anmeldung | `tests/SipTests/run-tests.sh` | 43 + 8 bestanden |
+| tsbSip: Anrufe gegen simulierte Anlage | `tests/SipTests/run-call-tests.sh` | 22 + 4 bestanden |
+| tsbSip mit echtem sipgate-Konto | `tests/SipCheck`, Anruf der 10000: Ton in beide Richtungen ok | 19.12.2026 |
 | echtes Telefon | POCO X7 Pro gekoppelt, Anruf auf Faxnummer: Ton in beide Richtungen ok | 19.12.2026 |
 
 ## Für Compiler und Laufzeit gefunden

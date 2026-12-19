@@ -67,6 +67,7 @@ components, deps = [], []
 own_refs = []
 for lib, desc in [("tsbMultimedia", "audio output/input, devices, tones, WAV files, echo cancellation (libpulse)"),
                   ("tsbDBus", "D-Bus client and desktop notifications (libdbus-1)"),
+                  ("tsbSip", "internet telephony: SIP over TLS, RTP/SRTP, G.711, own AES-128"),
                   ("tsbTelephony", "phone calls through PipeWire's org.pipewire.Telephony, BlueZ phones, call audio")]:
     ref = f"{app_ref}#lib/{lib}"
     own_refs.append(ref)
@@ -134,6 +135,8 @@ system = [
     ("pipewire-pulse", "pipewire-pulseaudio", "pipewire-pulse", "PulseAudio protocol for PipeWire", "MIT", None),
     ("wireplumber", "wireplumber", "wireplumber", "PipeWire session manager", "MIT", None),
     ("bluez", "bluez", "bluez", "Bluetooth stack (org.bluez over D-Bus)", "GPL-2.0-or-later", None),
+    ("obexd", "bluez-obexd", "bluez-obexd", "OBEX service org.bluez.obex: reads the phone's contacts (PBAP)", "GPL-2.0-or-later", None),
+    ("libsecret", "libsecret", "libsecret-1-0", "password store of the desktop (Secret Service)", "LGPL-2.1-or-later", None),
     ("pactl", "pulseaudio-utils", "pulseaudio-utils", "pactl: device list and echo-cancel module", "LGPL-2.1-or-later", None),
 ]
 sys_refs = []

@@ -1,5 +1,6 @@
 Class App Inherits Application
   Handles Sub Open()
+    Call GlassTheme.Apply
     AudioSystem.ApplicationName = "tsbPhone"
     AudioSystem.ApplicationIcon = "phone"
   End Sub

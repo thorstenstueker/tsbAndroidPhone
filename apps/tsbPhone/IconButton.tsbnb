@@ -6,6 +6,7 @@ Class IconButton Inherits Canvas
 
   Property Icon As Picture
   Property Bold As Boolean
+  Property IconFollowsText As Boolean  ' a one-coloured icon: white in the dark look
   Property Style As Integer
   Private Property mCaption As String
   Private Property mHover As Boolean
@@ -56,24 +57,33 @@ Class IconButton Inherits Canvas
       text = &cFFFFFF
     Case Else
       If dark Then
-        fill = &c3A3A3C
-        border = &c5A5A5E
-        text = &cF0F0F0
+        fill = RGB(255, 255, 255, 226)
+        border = RGB(255, 255, 255, 205)
+        text = &cF2F5FC
       Else
         fill = &cF6F5F4
         border = &cC0BFBC
         text = &c2E3436
       End If
     End Select
-    If mActive And mPressed Then
+    If dark And Style = 0 Then
+      ' glass: more or less see-through instead of darker
+      If mActive And mPressed Then
+        fill = RGB(110, 162, 255, 150)
+      ElseIf mActive And mHover Then
+        fill = RGB(255, 255, 255, 205)
+      ElseIf Not mActive Then
+        fill = RGB(255, 255, 255, 240)
+      End If
+    ElseIf mActive And mPressed Then
       fill = Shade(fill, -0.18)
     ElseIf mActive And mHover Then
       fill = Shade(fill, -0.07)
     End If
     If Not mActive And Style <> 0 Then
       If dark Then
-        fill = &c3A3A3C
-        border = &c5A5A5E
+        fill = RGB(255, 255, 255, 240)
+        border = RGB(255, 255, 255, 225)
       Else
         fill = &cF6F5F4
         border = &cC0BFBC
@@ -82,10 +92,20 @@ Class IconButton Inherits Canvas
     ElseIf Not mActive Then
       text = &c9A9996
     End If
+    Dim arc As Integer = If(dark, 20, 10)
     g.DrawingColor = fill
-    g.FillRoundRectangle(0.5, 0.5, g.Width - 1, g.Height - 1, 10)
+    g.FillRoundRectangle(0.5, 0.5, g.Width - 1, g.Height - 1, arc)
     g.DrawingColor = border
-    g.DrawRoundRectangle(0.5, 0.5, g.Width - 1, g.Height - 1, 10)
+    g.DrawRoundRectangle(0.5, 0.5, g.Width - 1, g.Height - 1, arc)
+    If dark And mActive Then
+      ' the reflection on the upper half
+      Dim half As Integer = g.Height \ 2
+      For i As Integer = 1 To half
+        g.DrawingColor = RGB(255, 255, 255, 205 + 50 * i \ half)
+        Dim inset As Integer = Max(1, 7 - i)
+        g.FillRectangle(inset, i, g.Width - 2 * inset, 1)
+      Next
+    End If
     g.FontSize = 0
     g.Bold = Bold
     Dim iconSize As Integer = Min(24, g.Height - 10)
@@ -98,7 +118,7 @@ Class IconButton Inherits Canvas
     If Icon <> Nil Then
       If Not mActive Then g.Transparency = 60
       Dim pic As Picture = Icon
-      If Style <> 0 And mActive Then pic = WhiteVersion(Icon)
+      If (Style <> 0 And mActive) Or (dark And IconFollowsText) Then pic = WhiteVersion(Icon)
       g.DrawPicture(pic, x, (g.Height - iconSize) / 2, iconSize, iconSize, 0, 0, Icon.Width, Icon.Height)
       g.Transparency = 0
     End If

@@ -1,0 +1,18 @@
+Class SipTimer Inherits Timer
+  ' Drives a SipAccount or SipCall (weak reference: the timer does not keep it alive).
+  Property Target As WeakRef
+
+  Handles Sub Action()
+    If Target = Nil Then Return
+    Dim o As Object = Target.Value
+    If o = Nil Then
+      Mode = Timer.ModeOff
+    Else
+      If o IsA SipCall Then
+        SipCall(o).Tick
+      Else
+        SipAccount(o).Tick
+      End If
+    End If
+  End Sub
+End Class

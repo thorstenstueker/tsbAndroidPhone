@@ -279,6 +279,7 @@ Class App Inherits ConsoleApplication
 
   Sub TestTones()
     Print "Ring and call tones"
+    Check(AudioBuffer.BytesForMs(100, 48000, 1) = 9600 And AudioBuffer.BytesForMs(60, 16000, 2) = 3840, "BytesForMs (100 ms mono 48 kHz = 9600 bytes)")
     Dim styles() As ToneGenerator.RingStyle = Array(ToneGenerator.RingStyle.Chime, ToneGenerator.RingStyle.Classic, ToneGenerator.RingStyle.Digital, ToneGenerator.RingStyle.Melody)
     Dim names() As String = Array("Chime", "Classic", "Digital", "Melody")
     For i As Integer = 0 To styles.LastIndex

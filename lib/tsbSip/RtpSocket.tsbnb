@@ -1,0 +1,10 @@
+Class RtpSocket Inherits UDPSocket
+  ' The socket of an RtpSession (weak reference).
+  Property Target As WeakRef
+
+  Handles Sub DataAvailable()
+    If Target = Nil Then Return
+    Dim o As Object = Target.Value
+    If o <> Nil Then RtpSession(o).ReadPackets
+  End Sub
+End Class

@@ -1,0 +1,54 @@
+Class SipConnection Inherits SSLSocket
+  ' The connection to the SIP server (TLS, or plain TCP when Secure is False). Splits what
+  ' arrives into messages.
+
+  Event Opened()
+  Event MessageReceived(m As SipMessage)
+  Event Lost(reason As String)
+
+  Private Property mBuffer As String
+  Private Property mEnded As Boolean
+
+  Sub Send(m As SipMessage)
+    If IsConnected Then Write(m.ToString)
+  End Sub
+
+  Sub SendKeepAlive()
+    If IsConnected Then Write(Chr(13) + Chr(10) + Chr(13) + Chr(10))
+  End Sub
+
+  Sub Shutdown()
+    ' Closes without the event Lost.
+    mEnded = True
+    Close
+  End Sub
+
+  Handles Sub Connected()
+    If Not mEnded Then RaiseEvent Opened
+  End Sub
+
+  Handles Sub DataAvailable()
+    mBuffer = mBuffer + ReadAll
+    Do
+      If mEnded Then Return
+      Dim broken As Boolean
+      Dim m As SipMessage = SipMessage.TakeFrom(mBuffer, broken)
+      If broken Then
+        EndWith("unverständliche Daten vom Server")
+        Return
+      End If
+      If m = Nil Then Return
+      RaiseEvent MessageReceived(m)
+    Loop
+  End Sub
+
+  Handles Sub Error(err As RuntimeException)
+    EndWith(err.Message)
+  End Sub
+
+  Private Sub EndWith(reason As String)
+    If mEnded Then Return
+    Shutdown
+    RaiseEvent Lost(reason)
+  End Sub
+End Class

@@ -7,7 +7,7 @@
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TSBNB="${TSBNB:-$HOME/Schreibtisch/tsbNeoBasic-linux-x64/tsbneobasic}"
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-1.1.0}"
 STAGE="$ROOT/build/stage"
 OUT="$ROOT/dist"
 
@@ -35,18 +35,18 @@ Type=Application
 Name=tsbPhone
 GenericName=Telefon
 GenericName[en]=Phone
-Comment=Anrufe des Android-Telefons am Linux-Desktop führen (Bluetooth-Freisprechen)
-Comment[en]=Make and take your Android phone's calls on the Linux desktop (Bluetooth hands-free)
+Comment=Am Linux-Desktop telefonieren: über das Android-Telefon (Bluetooth) und über sipgate
+Comment[en]=Phone calls on the Linux desktop: through your Android phone (Bluetooth) and sipgate
 Exec=tsbPhone
 Icon=tsbPhone
 Terminal=false
 Categories=Network;Telephony;
-Keywords=Telefon;Anruf;Bluetooth;Android;phone;call;
+Keywords=Telefon;Anruf;Bluetooth;Android;phone;call;sipgate;VoIP;SIP;
 StartupWMClass=tsbPhone
 DESK
 
-SUMMARY="Android phone calls on the Linux desktop (Bluetooth hands-free via PipeWire)"
-DESCRIPTION="tsbPhone makes the PC a Bluetooth hands-free unit for an Android phone: dial, answer, reject, hold and hang up calls, with call audio on the PC's speaker and microphone, desktop notifications and a call history. Needs PipeWire with its telephony service (org.pipewire.Telephony, PipeWire 1.4 or newer)."
+SUMMARY="Phone calls on the Linux desktop: Android phone (Bluetooth) and sipgate (SIP)"
+DESCRIPTION="tsbPhone makes the PC a Bluetooth hands-free unit for an Android phone: dial, answer, reject, hold and hang up calls, with call audio on the PC's speaker and microphone, desktop notifications, the phone's contacts and a call history. A sipgate account can be used as a second line (SIP over TLS, encrypted sound). Needs PipeWire with its telephony service (org.pipewire.Telephony, PipeWire 1.4 or newer)."
 
 # --- rpm (Fedora container) ---
 cat > "$ROOT/build/tsbphone.spec" <<SPEC
@@ -61,7 +61,7 @@ License:        MIT
 URL:            https://github.com/thorstenstueker/tsbAndroidPhone
 BuildArch:      x86_64
 AutoReqProv:    no
-Requires:       glibc, gtk3, pulseaudio-libs, dbus-libs, pipewire >= 1.4, pipewire-pulseaudio, wireplumber, bluez, pulseaudio-utils
+Requires:       glibc, gtk3, pulseaudio-libs, dbus-libs, pipewire >= 1.4, pipewire-pulseaudio, wireplumber, bluez, bluez-obexd, pulseaudio-utils, libsecret
 
 %description
 $DESCRIPTION
@@ -93,7 +93,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: thorstenstueker <78673100+thorstenstueker@users.noreply.github.com>
 Installed-Size: $SIZE
-Depends: libc6, libgtk-3-0t64 | libgtk-3-0, libpulse0, libdbus-1-3, pipewire (>= 1.4), pipewire-pulse, wireplumber, bluez, pulseaudio-utils
+Depends: libc6, libgtk-3-0t64 | libgtk-3-0, libpulse0, libdbus-1-3, pipewire (>= 1.4), pipewire-pulse, wireplumber, bluez, bluez-obexd, pulseaudio-utils, libsecret-1-0
 Homepage: https://github.com/thorstenstueker/tsbAndroidPhone
 Description: $SUMMARY
  $DESCRIPTION

@@ -104,6 +104,10 @@ Beispiel weil es sich selbst verbunden hat, ist tsbPhone sofort bereit.
 - **Anrufen**: Nummer eintippen (Tastatur oder Ziffernfeld), dann *Anrufen* oder Enter.
   Ein Doppelklick in der Anrufliste übernimmt die Nummer.
 - **Eingehender Anruf**: Klingelton und Desktop-Benachrichtigung mit *Annehmen*/*Ablehnen*.
+- **Kontakte**: Rechts auf *Laden* klicken. Das Telefon fragt einmal, ob der PC die Kontakte
+  lesen darf. Danach zeigt tsbPhone bei Anrufen den Namen; suchen geht nach Name oder Nummer,
+  ein Doppelklick übernimmt die Nummer. Nach dem ersten Laden aktualisiert tsbPhone die Liste
+  beim Verbinden selbst, höchstens alle 12 Stunden. Am Telefon wird nie etwas geändert.
 - **Im Gespräch**: Ziffern senden Tonwahl (z. B. für Sprachmenüs). Dazu kommen *Mikrofon
   stumm*, *Halten / Wechseln* (bei zwei Gesprächen wird gewechselt), *Auflegen*.
 - **Ton**: Lautsprecher und Mikrofon des PCs sind wählbar, ebenso die Lautstärken. Die
@@ -112,6 +116,19 @@ Beispiel weil es sich selbst verbunden hat, ist tsbPhone sofort bereit.
 
 Der Ton geht nur über den PC, solange die Bluetooth-Verbindung steht. Am Telefon kann man den
 Ton während des Gesprächs jederzeit zurückholen (Audio-Auswahl im Anrufbildschirm).
+
+### Über sipgate telefonieren
+
+1. Bei sipgate unter *Registrierung* stehen **SIP-ID** und **SIP-Passwort**. In tsbPhone unten
+   rechts eintragen und *Anmelden*. Das Passwort liegt danach im Passwortspeicher des Desktops
+   (KWallet, GNOME-Schlüsselbund), nicht in einer Datei von tsbPhone.
+2. *Anrufe über sipgate statt über das Handy* wählt die Leitung für ausgehende Anrufe.
+   Eingehende Anrufe klingeln immer von beiden.
+3. Beim Beenden meldet sich tsbPhone ab. Eine Rufumleitung „nicht angemeldet“ bei sipgate greift
+   dann sofort.
+
+**Notruf:** Ist der PC aus oder das Internet gestört, kann man über sipgate nicht telefonieren. Für
+110 und 112 das Handy benutzen.
 
 ## 5. Wenn es nicht geht
 
@@ -122,11 +139,12 @@ Ton während des Gesprächs jederzeit zurückholen (Audio-Auswahl im Anrufbildsc
 | Verbunden, aber tsbPhone meldet „Kein Telefon verbunden.“ | `busctl --user tree org.pipewire.Telephony` muss `/org/pipewire/Telephony/ag…` zeigen. Fehlt es: Abschnitt 1 (`hfp_hf`), danach Telefon trennen und neu verbinden. |
 | Anruf geht, aber kein Ton | Unter *Ton* das richtige Mikrofon und den richtigen Lautsprecher wählen. `pactl list short sources \| grep bluez` muss während des Anrufs ein `bluez_input…` zeigen. Am Telefon prüfen, ob der Ton auf „Bluetooth“ steht. |
 | Ton blechern oder schmal | Das Telefon hat Schmalband (CVSD, 8 kHz) gewählt; tsbPhone zeigt den Codec an. Breitband (mSBC, 16 kHz) hängt von Telefon und Bluetooth-Adapter ab. |
+| Kontakte werden nicht geladen | Am Telefon: *Bluetooth →* ⚙ neben dem PC *→ Kontaktfreigabe* (auch „Kontakte und Anrufliste“) einschalten. Am PC muss das Paket `bluez-obexd` installiert sein. |
 | Partner hört sich selbst | *Echo-Unterdrückung* einschalten oder ein Headset benutzen. |
 | Auto oder Kopfhörer übernimmt Anrufe | Ein Telefon spricht immer nur mit einer Freisprecheinrichtung: das andere Gerät trennen. |
 
 Protokoll und Einstellungen liegen in `~/.config/tsbPhone/` (`tsbPhone.log`, `settings.json`,
-`history.json`). Für Fehlerberichte bitte `tsbPhone.log` anhängen.
+`history.json`, `contacts.json`). Für Fehlerberichte bitte `tsbPhone.log` anhängen.
 
 ## 6. Wie das technisch zusammenhängt
 

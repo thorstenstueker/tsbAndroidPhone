@@ -153,7 +153,8 @@ Class DBusMessage
 
   Sub AppendDict(keys() As String, types As String, values() As String)
     ' a{sv}: entry i has key keys(i) and a variant of type types.Middle(i, 1)
-    ' ("s" string, "b" boolean "True"/"False", "y" byte, "i" int32, "u" uint32) with the value values(i).
+    ' ("s" string, "b" boolean "True"/"False", "y" byte, "i" int32, "u" uint32,
+    ' "a" array of strings, separated by Chr(10)) with the value values(i).
     Dim it As MemoryBlock = AppendIter
     Dim sig As MemoryBlock = DBusAPI.CStr("{sv}")
     Dim arr As New MemoryBlock(DBusAPI.kIterSize)
@@ -163,7 +164,7 @@ Class DBusMessage
       Dim entry As New MemoryBlock(DBusAPI.kIterSize)
       If DBusAPI.dbus_message_iter_open_container(arr, Asc("e"), Nil, entry) = 0 Then Raise New OutOfMemoryException
       PutString(entry, Asc("s"), keys(i))
-      Dim vsig As MemoryBlock = DBusAPI.CStr(t)
+      Dim vsig As MemoryBlock = DBusAPI.CStr(If(t = "a", "as", t))
       Dim v As New MemoryBlock(DBusAPI.kIterSize)
       If DBusAPI.dbus_message_iter_open_container(entry, Asc("v"), vsig, v) = 0 Then Raise New OutOfMemoryException
       Dim raw As New MemoryBlock(8)
@@ -182,8 +183,18 @@ Class DBusMessage
       Case "u"
         raw.UInt32Value(0) = Val(values(i))
         Call DBusAPI.dbus_message_iter_append_basic(v, Asc("u"), raw)
+      Case "a"
+        Dim ssig As MemoryBlock = DBusAPI.CStr("s")
+        Dim list As New MemoryBlock(DBusAPI.kIterSize)
+        If DBusAPI.dbus_message_iter_open_container(v, Asc("a"), ssig, list) = 0 Then Raise New OutOfMemoryException
+        If values(i) <> "" Then
+          For Each item As String In values(i).Split(Chr(10))
+            PutString(list, Asc("s"), item)
+          Next
+        End If
+        Call DBusAPI.dbus_message_iter_close_container(v, list)
       Case Else
-        Raise New InvalidArgumentException("D-Bus: AppendDict supports s, b, y, i and u")
+        Raise New InvalidArgumentException("D-Bus: AppendDict supports s, b, y, i, u and a")
       End Select
       Call DBusAPI.dbus_message_iter_close_container(entry, v)
       Call DBusAPI.dbus_message_iter_close_container(arr, entry)

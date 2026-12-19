@@ -1,0 +1,75 @@
+Module GlassTheme
+  ' The dark glass look: a style sheet for GTK 3 over the dark variant of the desktop's theme,
+  ' and the glass panes that PhoneWindow paints behind the controls.
+  ' If GTK refuses the style sheet, the program keeps the plain dark look.
+
+  Declare Function gtk_css_provider_new Lib "libgtk-3.so.0" () As Ptr
+  Declare Function gtk_css_provider_load_from_data Lib "libgtk-3.so.0" (p As Ptr, css As CString, length As Int64, err As Ptr) As Int32
+  Declare Function gdk_screen_get_default Lib "libgdk-3.so.0" () As Ptr
+  Declare Sub gtk_style_context_add_provider_for_screen Lib "libgtk-3.so.0" (screen As Ptr, provider As Ptr, priority As UInt32)
+
+  Protected Function Apply() As Boolean
+    Try
+      Dim screen As Ptr = gdk_screen_get_default
+      If screen = Nil Then Return False
+      Dim provider As Ptr = gtk_css_provider_new
+      Dim ok As Boolean = gtk_css_provider_load_from_data(provider, StyleSheet, -1, Nil) <> 0
+      ' 800 = GTK_STYLE_PROVIDER_PRIORITY_USER: above the desktop's theme
+      gtk_style_context_add_provider_for_screen(screen, provider, 800)
+      Return ok
+    Catch e As FunctionNotFoundException
+      Return False
+    End Try
+  End Function
+
+  Protected Sub DrawPane(g As Graphics, x As Double, y As Double, w As Double, h As Double)
+    ' one pane: see-through white, a light edge, and the reflection along its top
+    g.DrawingColor = RGB(255, 255, 255, 236)
+    g.FillRoundRectangle(x, y, w, h, 28)
+    g.DrawingColor = RGB(255, 255, 255, 218)
+    g.DrawRoundRectangle(x + 0.5, y + 0.5, w - 1, h - 1, 28)
+    g.DrawingColor = RGB(255, 255, 255, 170)
+    g.DrawLine(x + 16, y + 0.5, x + w - 16, y + 0.5)
+  End Sub
+
+  Private Function StyleSheet() As String
+    Dim s() As String
+    s.Append("window.background { background-color: #0b1020; color: #e8edf7; background-image: radial-gradient(circle at 12% 6%, rgba(56,120,255,0.50), rgba(56,120,255,0) 46%), radial-gradient(circle at 96% 34%, rgba(150,70,235,0.42), rgba(150,70,235,0) 44%), radial-gradient(circle at 30% 100%, rgba(0,180,190,0.36), rgba(0,180,190,0) 46%), linear-gradient(160deg, #101a36, #090d1a); }")
+    s.Append("label { color: #e8edf7; text-shadow: none; }")
+    s.Append("button { min-height: 0; min-width: 0; padding: 2px 8px; color: #f2f5fc; text-shadow: none; -gtk-icon-shadow: none; border: 1px solid rgba(255,255,255,0.17); border-top-color: rgba(255,255,255,0.36); border-radius: 10px; background-color: transparent; background-image: linear-gradient(to bottom, rgba(255,255,255,0.17), rgba(255,255,255,0.06)); box-shadow: none; }")
+    s.Append("button:hover { background-image: linear-gradient(to bottom, rgba(255,255,255,0.27), rgba(255,255,255,0.12)); }")
+    s.Append("button:active, button:checked { background-image: linear-gradient(to bottom, rgba(90,150,255,0.50), rgba(90,150,255,0.30)); }")
+    s.Append("button:focus { border-color: rgba(120,170,255,0.75); outline-style: none; }")
+    s.Append("button:disabled, button:disabled label { color: rgba(232,237,247,0.40); }")
+    s.Append("entry { min-height: 0; padding: 0 10px; color: #ffffff; caret-color: #8ab4ff; border: 1px solid rgba(255,255,255,0.15); border-radius: 10px; background-color: rgba(0,0,0,0.30); background-image: none; box-shadow: none; }")
+    s.Append("entry:focus { border-color: #6ea2ff; box-shadow: none; }")
+    s.Append("entry selection, textview text selection { background-color: rgba(90,150,255,0.60); color: #ffffff; }")
+    s.Append("scrolledwindow, scrolledwindow viewport { background-color: transparent; background-image: none; }")
+    s.Append("scrolledwindow { border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; background-color: rgba(0,0,0,0.24); }")
+    s.Append("scrolledwindow.frame, scrolledwindow frame { border-color: rgba(255,255,255,0.12); }")
+    s.Append("textview, textview text { background-color: transparent; background-image: none; color: rgba(232,237,247,0.74); }")
+    s.Append("treeview.view { background-color: transparent; background-image: none; color: #e8edf7; border-color: rgba(255,255,255,0.08); }")
+    s.Append("treeview.view:hover { background-color: rgba(255,255,255,0.07); }")
+    s.Append("treeview.view:selected { background-color: rgba(90,150,255,0.46); color: #ffffff; }")
+    s.Append("treeview.view header button { padding: 3px 6px; border: none; border-radius: 0; border-bottom: 1px solid rgba(255,255,255,0.14); background-image: none; background-color: rgba(255,255,255,0.05); color: rgba(232,237,247,0.70); }")
+    s.Append("treeview.view header button label { color: rgba(232,237,247,0.70); }")
+    s.Append("frame > border { border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; }")
+    s.Append("frame { background-color: transparent; }")
+    s.Append("frame > label { font-weight: bold; }")
+    s.Append("checkbutton { background-color: transparent; background-image: none; }")
+    s.Append("check { color: #ffffff; border: 1px solid rgba(255,255,255,0.40); border-radius: 5px; background-color: rgba(0,0,0,0.25); background-image: none; box-shadow: none; }")
+    s.Append("check:checked { border-color: #6ea2ff; background-color: #3f7cf0; }")
+    s.Append("scale trough { min-height: 4px; border: none; border-radius: 4px; background-color: rgba(255,255,255,0.18); background-image: none; }")
+    s.Append("scale highlight { border: none; border-radius: 4px; background-color: #6ea2ff; background-image: none; }")
+    s.Append("scale slider { border: 1px solid rgba(255,255,255,0.60); border-radius: 50%; background-color: #dfe8fb; background-image: none; box-shadow: 0 1px 4px rgba(0,0,0,0.5); }")
+    s.Append("progressbar trough { min-height: 6px; border: none; border-radius: 4px; background-color: rgba(255,255,255,0.13); background-image: none; }")
+    s.Append("progressbar progress { min-height: 6px; border: none; border-radius: 4px; background-color: transparent; background-image: linear-gradient(to right, #28c8b8, #6ea2ff); }")
+    s.Append("scrollbar, scrollbar trough { border: none; background-color: transparent; background-image: none; }")
+    s.Append("scrollbar slider { border-radius: 6px; background-color: rgba(255,255,255,0.30); }")
+    s.Append("menu, .menu, .context-menu { color: #e8edf7; border: 1px solid rgba(255,255,255,0.18); background-color: #18213c; background-image: none; }")
+    s.Append("menuitem { color: #e8edf7; }")
+    s.Append("menuitem:hover { background-color: rgba(90,150,255,0.50); background-image: none; }")
+    s.Append("tooltip { background-color: #18213c; }")
+    Return Join(s, EndOfLine)
+  End Function
+End Module

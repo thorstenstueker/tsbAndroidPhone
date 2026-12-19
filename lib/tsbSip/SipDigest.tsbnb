@@ -1,0 +1,76 @@
+Module SipDigest
+  ' Answers the server's password challenge (Digest, RFC 2617 / RFC 7616 / RFC 8760) with
+  ' MD5 or SHA-256. The password itself is never sent.
+
+  Protected Function Field(challenge As String, name As String) As String
+    ' A field of a WWW-Authenticate value, with or without quotes.
+    Dim s As String = challenge.Trim
+    If s.Lowercase.BeginsWith("digest ") Then s = s.Middle(7)
+    Dim key, value As String
+    Dim inValue, quoted As Boolean
+    For i As Integer = 0 To s.Length
+      Dim ch As String = ","
+      If i < s.Length Then ch = s.Middle(i, 1)
+      If i = s.Length Or (ch = "," And Not quoted) Then
+        If key.Trim.Lowercase = name.Lowercase Then Return value.Trim
+        key = ""
+        value = ""
+        inValue = False
+      ElseIf ch = """" And inValue Then
+        quoted = Not quoted
+      ElseIf ch = "=" And Not inValue Then
+        inValue = True
+      ElseIf inValue Then
+        value = value + ch
+      Else
+        key = key + ch
+      End If
+    Next
+    Return ""
+  End Function
+
+  Protected Function Supported(challenge As String) As Boolean
+    If Not challenge.Trim.Lowercase.BeginsWith("digest ") Then Return False
+    Dim a As String = Field(challenge, "algorithm").Uppercase
+    If a <> "" And a <> "MD5" And a <> "SHA-256" Then Return False
+    Dim q As String = Field(challenge, "qop")
+    Return Field(challenge, "nonce") <> "" And (q = "" Or HasAuth(q))
+  End Function
+
+  Protected Function Answer(challenge As String, method As String, uri As String, user As String, password As String, clientNonce As String = "") As String
+    ' Value of the Authorization header. clientNonce is only given by tests.
+    Dim realm As String = Field(challenge, "realm")
+    Dim nonce As String = Field(challenge, "nonce")
+    Dim alg As String = Field(challenge, "algorithm")
+    Dim opaque As String = Field(challenge, "opaque")
+    Dim cn As String = clientNonce
+    If cn = "" Then cn = EncodeHex(Crypto.GenerateRandomBytes(12)).Lowercase
+    Dim ha1 As String = HashHex(alg, user + ":" + realm + ":" + password)
+    Dim ha2 As String = HashHex(alg, method + ":" + uri)
+    Dim withQop As Boolean = HasAuth(Field(challenge, "qop"))
+    Dim response As String
+    If withQop Then
+      response = HashHex(alg, ha1 + ":" + nonce + ":00000001:" + cn + ":auth:" + ha2)
+    Else
+      response = HashHex(alg, ha1 + ":" + nonce + ":" + ha2)
+    End If
+    Dim q As String = """"
+    Dim s As String = "Digest username=" + q + user + q + ", realm=" + q + realm + q + ", nonce=" + q + nonce + q + ", uri=" + q + uri + q + ", response=" + q + response + q
+    If alg <> "" Then s = s + ", algorithm=" + alg
+    If withQop Then s = s + ", qop=auth, nc=00000001, cnonce=" + q + cn + q
+    If opaque <> "" Then s = s + ", opaque=" + q + opaque + q
+    Return s
+  End Function
+
+  Private Function HasAuth(qop As String) As Boolean
+    For Each part As String In qop.Split(",")
+      If part.Trim.Lowercase = "auth" Then Return True
+    Next
+    Return False
+  End Function
+
+  Private Function HashHex(alg As String, text As String) As String
+    If alg.Uppercase = "SHA-256" Then Return EncodeHex(Crypto.SHA256(text)).Lowercase
+    Return EncodeHex(Crypto.MD5(text)).Lowercase
+  End Function
+End Module

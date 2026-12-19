@@ -1,0 +1,334 @@
+Class PhoneBook
+  ' The contact list of a phone, read over Bluetooth (PBAP) through BlueZ's OBEX service
+  ' (org.bluez.obex on the session bus, package bluez-obexd). The phone asks its user once
+  ' whether the PC may read the contacts. Nothing is ever written to the phone.
+  ' Download works in the background; the result comes in Loaded or Failed.
+
+  Event Loaded(count As Integer)
+  Event Failed(message As String)
+
+  Const kService As String = "org.bluez.obex"
+  Const kTransfer As String = "org.bluez.obex.Transfer1"
+
+  ' Bluetooth address of the phone the contacts belong to.
+  Property Address As String
+  ' When they were read from the phone (Nil: never).
+  Property UpdatedAt As DateTime
+  Property LastError As String
+  ' How long the phone may take to answer (its user has to allow the access first).
+  Property TimeoutMs As Integer = 90000
+
+  Private Property mContacts() As PhoneContact
+  Private Property mBus As DBusConnection
+  Private Property mBusy As Boolean
+  Private Property mTarget As String
+  Private Property mSession As String
+  Private Property mTransfer As String
+  Private Property mFile As String
+
+  Sub Destructor()
+    Cancel
+  End Sub
+
+  Computed IsBusy As Boolean
+    Get
+      Return mBusy
+    End Get
+  End Computed
+
+  Computed Count As Integer
+    Get
+      Return mContacts.Count
+    End Get
+  End Computed
+
+  Function Find(number As String) As PhoneContact
+    ' The contact with this number ("0171…" finds "+49 171…"); Nil if there is none.
+    Dim key As String = PhoneContact.NumberKey(number)
+    If key = "" Then Return Nil
+    For Each c As PhoneContact In mContacts
+      If c.HasNumber(key) Then Return c
+    Next
+    Return Nil
+  End Function
+
+  Function NameFor(number As String) As String
+    Dim c As PhoneContact = Find(number)
+    If c = Nil Then Return ""
+    Return c.DisplayName
+  End Function
+
+  Function Search(text As String) As PhoneContact()
+    ' Contacts that match (name, organization or number), sorted by name; "" = all.
+    Dim result() As PhoneContact
+    For Each c As PhoneContact In mContacts
+      If text.Trim = "" Or c.Matches(text) Then result.Add(c)
+    Next
+    Return result
+  End Function
+
+  Sub SetContacts(list() As PhoneContact)
+    Dim keys() As String
+    Dim sorted() As PhoneContact
+    For Each c As PhoneContact In list
+      keys.Add(SortKey(c.DisplayName))
+      sorted.Add(c)
+    Next
+    keys.SortWith(sorted)
+    mContacts = sorted
+  End Sub
+
+  Sub Clear()
+    mContacts.RemoveAll
+    UpdatedAt = Nil
+    Address = ""
+  End Sub
+
+  ' ── reading from the phone ──
+
+  Function Download(phoneAddress As String) As Boolean
+    ' Starts reading the contacts. False if it cannot start (LastError).
+    If mBusy Then
+      LastError = "Die Kontakte werden schon geladen."
+      Return False
+    End If
+    LastError = ""
+    If mBus = Nil Or Not mBus.IsConnected Then
+      mBus = New DBusConnection
+      If Not mBus.Open(False) Then
+        LastError = mBus.LastError
+        mBus = Nil
+        Return False
+      End If
+      AddHandler mBus.SignalReceived, AddressOf OnSignal
+      ' (before the transfer starts: a short one may be finished at once)
+      Call mBus.AddMatch("type='signal',sender='" + kService + "',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'")
+    End If
+    mTarget = phoneAddress
+    mSession = ""
+    mTransfer = ""
+    mFile = ""
+    Dim m As DBusMessage = DBusMessage.NewMethodCall(kService, "/org/bluez/obex", "org.bluez.obex.Client1", "CreateSession")
+    m.AppendString(phoneAddress)
+    m.AppendDict(Array("Target"), "s", Array("PBAP"))
+    Dim p As DBusPendingCall = SendStep(m)
+    If p = Nil Then Return False
+    AddHandler p.Completed, AddressOf OnSession
+    mBusy = True
+    Watch
+    Return True
+  End Function
+
+  Sub Cancel()
+    ' Stops a running download without an event.
+    Finish
+    If mBus <> Nil Then
+      RemoveHandler mBus.SignalReceived, AddressOf OnSignal
+      mBus.Close
+      mBus = Nil
+    End If
+  End Sub
+
+  Private Function SendStep(m As DBusMessage) As DBusPendingCall
+    Dim p As DBusPendingCall = mBus.Send(m, TimeoutMs)
+    If p = Nil Then LastError = mBus.LastError
+    Return p
+  End Function
+
+  Private Sub OnSession(sender As DBusPendingCall, reply As DBusMessage)
+    If Not StepOk(sender) Then Return
+    mSession = reply.Arg(0).AsString
+    Dim m As DBusMessage = DBusMessage.NewMethodCall(kService, mSession, "org.bluez.obex.PhonebookAccess1", "Select")
+    m.AppendString("int")
+    m.AppendString("pb")
+    Dim p As DBusPendingCall = SendStep(m)
+    If p = Nil Then
+      Fail(LastError)
+    Else
+      AddHandler p.Completed, AddressOf OnSelected
+    End If
+  End Sub
+
+  Private Sub OnSelected(sender As DBusPendingCall, reply As DBusMessage)
+    If Not StepOk(sender) Then Return
+    Dim m As DBusMessage = DBusMessage.NewMethodCall(kService, mSession, "org.bluez.obex.PhonebookAccess1", "PullAll")
+    m.AppendString("")   ' obexd chooses a temporary file
+    ' only what is used: no pictures, addresses or notes
+    Dim fields As String = Join(Array("VERSION", "FN", "N", "TEL", "ORG"), Chr(10))
+    m.AppendDict(Array("Format", "Fields"), "sa", Array("vcard30", fields))
+    Dim p As DBusPendingCall = SendStep(m)
+    If p = Nil Then
+      Fail(LastError)
+    Else
+      AddHandler p.Completed, AddressOf OnPullStarted
+    End If
+  End Sub
+
+  Private Sub OnPullStarted(sender As DBusPendingCall, reply As DBusMessage)
+    If Not StepOk(sender) Then Return
+    mTransfer = reply.Arg(0).AsString
+    If reply.Arg(1) <> Nil Then mFile = reply.Arg(1).LookupString("Filename")
+    Watch
+  End Sub
+
+  Private Sub OnSignal(sender As DBusConnection, s As DBusMessage)
+    If Not mBusy Or mTransfer = "" Or s.Path <> mTransfer Then Return
+    If s.Arg(0) = Nil Or s.Arg(1) = Nil Or s.Arg(0).AsString <> kTransfer Then Return
+    Dim f As String = s.Arg(1).LookupString("Filename")
+    If f <> "" Then mFile = f
+    Select Case s.Arg(1).LookupString("Status")
+    Case "complete"
+      ReadResult
+    Case "error"
+      Fail("Das Telefon hat die Übertragung abgebrochen.")
+    Case Else
+      Watch   ' it is moving
+    End Select
+  End Sub
+
+  Private Sub ReadResult()
+    Dim list() As PhoneContact
+    Try
+      Dim t As TextInputStream = (New FolderItem(mFile)).OpenAsTextFile
+      Dim text As String = t.ReadAll
+      t.Close
+      list = VCardReader.Parse(text)
+    Catch e As RuntimeException
+      Fail("Die Kontakte sind nicht lesbar: " + e.Message)
+      Return
+    End Try
+    If list.Count = 0 Then
+      ' (some phones send an empty list instead of an error when access is not allowed)
+      Fail("Das Telefon hat keine Kontakte geschickt. Bitte am Telefon den Zugriff auf Kontakte erlauben.")
+      Return
+    End If
+    SetContacts(list)
+    Address = mTarget
+    UpdatedAt = DateTime.Now
+    Finish
+    RaiseEvent Loaded(mContacts.Count)
+  End Sub
+
+  Private Function StepOk(p As DBusPendingCall) As Boolean
+    If Not mBusy Then Return False
+    If p.Succeeded Then
+      Watch
+      Return True
+    End If
+    Fail(Explain(p))
+    Return False
+  End Function
+
+  Private Shared Function Explain(p As DBusPendingCall) As String
+    Dim t As String = p.ErrorText
+    If t.IndexOf("ServiceUnknown") >= 0 Then Return "Der OBEX-Dienst fehlt (Paket bluez-obexd)."
+    Return "Das Telefon gibt die Kontakte nicht frei. Am Telefon: Bluetooth → Zahnrad neben diesem PC → Kontaktfreigabe einschalten. (" + t + ")"
+  End Function
+
+  Private Sub Watch()
+    Timer.CancelCallLater(AddressOf OnTimeout)
+    Timer.CallLater(TimeoutMs, AddressOf OnTimeout)
+  End Sub
+
+  Private Sub OnTimeout()
+    If mBusy Then Fail("Das Telefon hat nicht geantwortet.")
+  End Sub
+
+  Private Sub Fail(message As String)
+    LastError = message
+    Finish
+    RaiseEvent Failed(message)
+  End Sub
+
+  Private Sub Finish()
+    ' Ends the session and removes the temporary file (it holds private data).
+    Timer.CancelCallLater(AddressOf OnTimeout)
+    mBusy = False
+    If mFile <> "" Then
+      Try
+        Dim f As New FolderItem(mFile)
+        If f.Exists Then f.Delete
+      Catch e As RuntimeException
+      End Try
+      mFile = ""
+    End If
+    If mSession <> "" And mBus <> Nil Then
+      Dim m As DBusMessage = DBusMessage.NewMethodCall(kService, "/org/bluez/obex", "org.bluez.obex.Client1", "RemoveSession")
+      m.AppendObjectPath(mSession)
+      mBus.SendNoReply(m)
+    End If
+    mSession = ""
+    mTransfer = ""
+  End Sub
+
+  ' ── copy on this computer ──
+
+  Function Save(f As FolderItem) As Boolean
+    ' Stores the contacts, readable only by this user.
+    Try
+      Dim list As New JSONItem("[]")
+      For Each c As PhoneContact In mContacts
+        Dim nums As New JSONItem("[]")
+        For i As Integer = 0 To c.Numbers.LastIndex
+          Dim n As New JSONItem
+          n.Value("number") = c.Numbers(i)
+          n.Value("label") = c.Labels(i)
+          nums.AddAt(i, n)
+        Next
+        Dim e As New JSONItem
+        e.Value("name") = c.Name
+        e.Value("org") = c.Organization
+        e.Value("numbers") = nums
+        list.AddAt(list.Count, e)
+      Next
+      Dim root As New JSONItem
+      root.Value("address") = Address
+      If UpdatedAt <> Nil Then root.Value("updated") = UpdatedAt.SecondsFrom1970
+      root.Value("contacts") = list
+      ' permissions first, contents afterwards
+      Dim t As TextOutputStream = f.CreateTextFile
+      t.Close
+      f.Permissions = &o600
+      t = f.CreateTextFile
+      t.Write(root.ToString)
+      t.Close
+      Return True
+    Catch e As RuntimeException
+      LastError = e.Message
+      Return False
+    End Try
+  End Function
+
+  Function Load(f As FolderItem) As Boolean
+    If Not f.Exists Then Return False
+    Try
+      Dim t As TextInputStream = f.OpenAsTextFile
+      Dim root As New JSONItem(t.ReadAll)
+      t.Close
+      Dim list As JSONItem = root.Child("contacts")
+      Dim found() As PhoneContact
+      For i As Integer = 0 To list.Count - 1
+        Dim e As JSONItem = list.Child(i)
+        Dim c As New PhoneContact
+        c.Name = e.Lookup("name", "").StringValue
+        c.Organization = e.Lookup("org", "").StringValue
+        Dim nums As JSONItem = e.Child("numbers")
+        For k As Integer = 0 To nums.Count - 1
+          c.AddNumber(nums.Child(k).Lookup("number", "").StringValue, nums.Child(k).Lookup("label", "").StringValue)
+        Next
+        found.Add(c)
+      Next
+      SetContacts(found)
+      Address = root.Lookup("address", "").StringValue
+      UpdatedAt = New DateTime(root.Lookup("updated", 0).DoubleValue)
+      Return True
+    Catch e As RuntimeException
+      LastError = e.Message
+      Return False
+    End Try
+  End Function
+
+  Private Shared Function SortKey(s As String) As String
+    Return s.Lowercase.ReplaceAll("ä", "a").ReplaceAll("ö", "o").ReplaceAll("ü", "u").ReplaceAll("ß", "ss")
+  End Function
+End Class

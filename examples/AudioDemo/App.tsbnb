@@ -100,6 +100,7 @@ Class App Inherits ConsoleApplication
 
   Function PlayAndWait(buf As AudioBuffer) As Integer
     Dim p As New AudioPlayer
+    p.MediaRole = "phone"
     AddHandler p.Finished, AddressOf OnFinished
     AddHandler p.Error, AddressOf OnError
     If Not p.Play(buf) Then

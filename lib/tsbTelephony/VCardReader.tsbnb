@@ -1,0 +1,168 @@
+Module VCardReader
+  ' Reads contacts from vCards (2.1, 3.0 and 4.0), as phones send them over Bluetooth.
+  ' Used: FN, N, ORG and TEL. Everything else (pictures, addresses, notes) is ignored.
+
+  Protected Function Parse(text As String) As PhoneContact()
+    Dim result() As PhoneContact
+    Dim c As PhoneContact
+    For Each line As String In LogicalLines(text)
+      Dim colon As Integer = ColonPosition(line)
+      If colon < 1 Then Continue
+      Dim params() As String = line.Left(colon).Split(";")
+      Dim value As String = line.Middle(colon + 1)
+      Dim prop As String = params(0).Uppercase
+      ' "item1.TEL": the group name does not matter
+      Dim dot As Integer = prop.IndexOf(".")
+      If dot >= 0 Then prop = prop.Middle(dot + 1)
+      Select Case prop
+      Case "BEGIN"
+        c = New PhoneContact
+      Case "END"
+        If c <> Nil And c.Numbers.Count > 0 Then result.Add(c)
+        c = Nil
+      Case "FN"
+        If c <> Nil Then
+          Dim fn As String = Unescape(Decoded(value, params)).Trim
+          If fn <> "" Then c.Name = fn
+        End If
+      Case "N"
+        If c <> Nil And c.Name = "" Then c.Name = NameFromParts(Decoded(value, params))
+      Case "ORG"
+        If c <> Nil Then
+          Dim org() As String = SplitEscaped(Decoded(value, params))
+          If org.Count > 0 Then c.Organization = org(0)
+        End If
+      Case "TEL"
+        If c <> Nil Then
+          Dim num As String = Unescape(Decoded(value, params))
+          If num.Lowercase.BeginsWith("tel:") Then num = num.Middle(4)
+          c.AddNumber(num, LabelFor(params))
+        End If
+      End Select
+    Next
+    Return result
+  End Function
+
+  Private Function LogicalLines(text As String) As String()
+    ' Joins continued lines: folded (next line starts with a space or tab) and
+    ' quoted-printable (line ends with "=").
+    Dim result() As String
+    Dim continued As Boolean
+    For Each raw As String In text.ReplaceAll(Chr(13) + Chr(10), Chr(10)).ReplaceAll(Chr(13), Chr(10)).Split(Chr(10))
+      Dim last As Integer = result.LastIndex
+      If continued Then
+        result(last) = result(last).Left(result(last).Length - 1) + raw
+      ElseIf last >= 0 And (raw.BeginsWith(" ") Or raw.BeginsWith(Chr(9))) Then
+        result(last) = result(last) + raw.Middle(1)
+      Else
+        result.Add(raw)
+      End If
+      last = result.LastIndex
+      continued = raw.EndsWith("=") And result(last).Uppercase.IndexOf("QUOTED-PRINTABLE") > 0
+    Next
+    Return result
+  End Function
+
+  Private Function ColonPosition(line As String) As Integer
+    ' The colon that ends the parameters (not one inside quotes).
+    If line.IndexOf("""") < 0 Then Return line.IndexOf(":")
+    Dim quoted As Boolean
+    For i As Integer = 0 To line.Length - 1
+      Dim ch As String = line.Middle(i, 1)
+      If ch = """" Then quoted = Not quoted
+      If ch = ":" And Not quoted Then Return i
+    Next
+    Return -1
+  End Function
+
+  Private Function Decoded(value As String, params() As String) As String
+    For Each p As String In params
+      If p.Uppercase.IndexOf("QUOTED-PRINTABLE") >= 0 Then Return DecodeQP(value, params)
+    Next
+    Return value
+  End Function
+
+  Private Function DecodeQP(value As String, params() As String) As String
+    Dim bytes As String
+    Dim i As Integer
+    While i < value.Length
+      Dim ch As String = value.Middle(i, 1)
+      If ch = "=" And i + 2 < value.Length Then
+        bytes = bytes + ChrB(Val("&h" + value.Middle(i + 1, 2)))
+        i = i + 3
+      Else
+        bytes = bytes + ch
+        i = i + 1
+      End If
+    Wend
+    For Each p As String In params
+      If p.Uppercase.IndexOf("8859-1") >= 0 Then Return DefineEncoding(bytes, Encodings.WindowsANSI)
+    Next
+    Return DefineEncoding(bytes, Encodings.UTF8)
+  End Function
+
+  Private Function SplitEscaped(value As String) As String()
+    ' Splits at ";" (but not at "\;") and resolves the escapes.
+    Dim result() As String
+    Dim part As String
+    Dim i As Integer
+    While i < value.Length
+      Dim ch As String = value.Middle(i, 1)
+      If ch = "\" And i + 1 < value.Length Then
+        part = part + ch + value.Middle(i + 1, 1)
+        i = i + 1
+      ElseIf ch = ";" Then
+        result.Add(Unescape(part).Trim)
+        part = ""
+      Else
+        part = part + ch
+      End If
+      i = i + 1
+    Wend
+    result.Add(Unescape(part).Trim)
+    Return result
+  End Function
+
+  Private Function Unescape(value As String) As String
+    If value.IndexOf("\") < 0 Then Return value
+    Dim result As String
+    Dim i As Integer
+    While i < value.Length
+      Dim ch As String = value.Middle(i, 1)
+      If ch = "\" And i + 1 < value.Length Then
+        i = i + 1
+        ch = value.Middle(i, 1)
+        If ch = "n" Or ch = "N" Then ch = " "
+      End If
+      result = result + ch
+      i = i + 1
+    Wend
+    Return result
+  End Function
+
+  Private Function NameFromParts(value As String) As String
+    ' N: family;given;additional;prefixes;suffixes → "prefix given additional family suffix"
+    Dim p() As String = SplitEscaped(value)
+    While p.Count < 5
+      p.Add("")
+    Wend
+    Dim words() As String
+    For Each i As Integer In Array(3, 1, 2, 0, 4)
+      If p(i) <> "" Then words.Add(p(i))
+    Next
+    Return Join(words, " ")
+  End Function
+
+  Private Function LabelFor(params() As String) As String
+    Dim t As String
+    For i As Integer = 1 To params.LastIndex
+      t = t + "," + params(i).Uppercase.ReplaceAll("TYPE=", "").ReplaceAll("""", "")
+    Next
+    t = t + ","
+    If t.IndexOf("FAX") >= 0 Then Return "Fax"
+    If t.IndexOf(",CELL,") >= 0 Then Return "Mobil"
+    If t.IndexOf(",WORK,") >= 0 Then Return "Arbeit"
+    If t.IndexOf(",HOME,") >= 0 Then Return "Privat"
+    Return "Telefon"
+  End Function
+End Module

@@ -7,8 +7,14 @@ Class AudioPlayer
   ' Output device name ("" = default), see AudioDevices.Outputs.
   Property Device As String
   Property StreamName As String = "Player"
-  ' "event" suits ring tones and notifications, "music" for music, "phone" for call tones.
+  ' "event" for notification sounds, "music" for music, "phone" for ring and call tones.
+  ' The sound server keeps one volume per role: "event" streams get the desktop's volume for
+  ' notification sounds, which can be above 100 % (KDE: up to 150 % = +10.6 dB) and then
+  ' clips loud tones.
   Property MediaRole As String = "event"
+  ' Audio kept ready in the sound server. Nothing here is live (Stop drops it at once), so
+  ' it is long enough to play on while the main thread is busy for a moment.
+  Property LatencyMs As Integer = 500
   ' Repeat until Stop.
   Property Looping As Boolean
   Property LastError As String
@@ -59,7 +65,7 @@ Class AudioPlayer
     mOut.Device = Device
     mOut.StreamName = StreamName
     mOut.MediaRole = MediaRole
-    mOut.LatencyMs = 100
+    mOut.LatencyMs = LatencyMs
     mOut.Gain = mVolume
     AddHandler mOut.NeedData, AddressOf OnNeedData
     AddHandler mOut.Drained, AddressOf OnDrained

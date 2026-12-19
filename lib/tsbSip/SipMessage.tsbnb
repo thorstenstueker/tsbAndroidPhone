@@ -1,0 +1,196 @@
+Class SipMessage
+  ' One SIP message (RFC 3261), request or response. Header names are case-insensitive;
+  ' the short forms (v, f, t, i, m, l, c) are read as the long ones.
+
+  ' Requests: Method and Uri. Responses: StatusCode (> 0) and Reason.
+  Property Method As String
+  Property Uri As String
+  Property StatusCode As Integer
+  Property Reason As String
+  Property Body As String
+  Private Property mNames() As String
+  Private Property mValues() As String
+
+  ' Longest message that is accepted (header and body).
+  Const kMaxSize As Integer = 65536
+
+  Shared Function NewRequest(method As String, uri As String) As SipMessage
+    Dim m As New SipMessage
+    m.Method = method
+    m.Uri = uri
+    Return m
+  End Function
+
+  Function NewResponse(code As Integer, reason As String, tag As String = "") As SipMessage
+    ' A response to this request with the headers that have to be copied. tag is added to
+    ' the header To if the request has none there.
+    Dim m As New SipMessage
+    m.StatusCode = code
+    m.Reason = reason
+    For i As Integer = 0 To mNames.LastIndex
+      Select Case mNames(i)
+      Case "Via", "From", "To", "Call-ID", "CSeq", "Record-Route"
+        If mNames(i) = "To" And tag <> "" And Parameter(mValues(i), "tag") = "" Then
+          m.Add("To", mValues(i) + ";tag=" + tag)
+        Else
+          m.Add(mNames(i), mValues(i))
+        End If
+      End Select
+    Next
+    Return m
+  End Function
+
+  Computed IsResponse As Boolean
+    Get
+      Return StatusCode > 0
+    End Get
+  End Computed
+
+  Sub Add(name As String, value As String)
+    ' A line break in a value would smuggle in further headers.
+    If HasControl(name) Or HasControl(value) Then Raise New InvalidArgumentException("SIP: control character in header " + name)
+    mNames.Add(LongName(name))
+    mValues.Add(value)
+  End Sub
+
+  Function Header(name As String) As String
+    ' First value of this header, "" if missing.
+    For i As Integer = 0 To mNames.LastIndex
+      If mNames(i) = name Then Return mValues(i)
+    Next
+    Return ""
+  End Function
+
+  Function Headers(name As String) As String()
+    Dim result() As String
+    For i As Integer = 0 To mNames.LastIndex
+      If mNames(i) = name Then result.Add(mValues(i))
+    Next
+    Return result
+  End Function
+
+  Function CSeqNumber() As Integer
+    Return Val(Header("CSeq"))
+  End Function
+
+  Function CSeqMethod() As String
+    Return Header("CSeq").NthField(" ", 2).Trim
+  End Function
+
+  Shared Function Parameter(value As String, name As String) As String
+    ' ";name=value" of a header value, "" if missing.
+    Dim parts() As String = value.Split(";")
+    For i As Integer = 1 To parts.LastIndex
+      Dim p As String = parts(i).Trim
+      Dim eq As Integer = p.IndexOf("=")
+      If eq > 0 Then
+        If p.Left(eq).Trim = name Then Return p.Middle(eq + 1).Trim.ReplaceAll("""", "").ReplaceAll(">", "")
+      End If
+    Next
+    Return ""
+  End Function
+
+  Function ToString() As String
+    Dim nl As String = Chr(13) + Chr(10)
+    Dim s As String
+    If IsResponse Then
+      s = "SIP/2.0 " + Str(StatusCode) + " " + Reason + nl
+    Else
+      If HasControl(Method + Uri) Or Uri.IndexOf(" ") >= 0 Then Raise New InvalidArgumentException("SIP: invalid request line")
+      s = Method + " " + Uri + " SIP/2.0" + nl
+    End If
+    For i As Integer = 0 To mNames.LastIndex
+      s = s + mNames(i) + ": " + mValues(i) + nl
+    Next
+    Return s + "Content-Length: " + Str(LenB(Body)) + nl + nl + Body
+  End Function
+
+  Shared Function TakeFrom(ByRef buffer As String, ByRef broken As Boolean) As SipMessage
+    ' Takes the first complete message out of the received bytes; Nil when it is not
+    ' complete yet. broken: this is not SIP, the connection should be closed.
+    broken = False
+    Dim nl As String = Chr(13) + Chr(10)
+    ' empty lines between messages are keep-alives
+    While LeftB(buffer, 2) = nl
+      buffer = MidB(buffer, 3)
+    Wend
+    Dim e As Integer = InStrB(buffer, nl + nl)
+    If e = 0 Then
+      broken = LenB(buffer) > kMaxSize
+      Return Nil
+    End If
+    Dim m As SipMessage = ParseHead(LeftB(buffer, e - 1))
+    If m = Nil Then
+      broken = True
+      Return Nil
+    End If
+    Dim lengthText As String = m.Header("Content-Length").Trim
+    Dim n As Integer = Val(lengthText)
+    If n < 0 Or n > kMaxSize Then
+      broken = True
+      Return Nil
+    End If
+    If LenB(buffer) < e + 3 + n Then Return Nil
+    If n > 0 Then m.Body = MidB(buffer, e + 4, n)
+    buffer = MidB(buffer, e + 4 + n)
+    Return m
+  End Function
+
+  Private Shared Function ParseHead(head As String) As SipMessage
+    Dim m As New SipMessage
+    Dim lines() As String = DefineEncoding(head, Encodings.UTF8).Split(Chr(13) + Chr(10))
+    Dim first As String = lines(0)
+    If first.BeginsWith("SIP/2.0 ") Then
+      m.StatusCode = Val(first.Middle(8, 3))
+      m.Reason = first.Middle(12)
+      If m.StatusCode < 100 Or m.StatusCode > 699 Then Return Nil
+    Else
+      If Not first.EndsWith(" SIP/2.0") Then Return Nil
+      m.Method = first.NthField(" ", 1)
+      m.Uri = first.NthField(" ", 2)
+      If m.Method = "" Or m.Uri = "" Then Return Nil
+    End If
+    For i As Integer = 1 To lines.LastIndex
+      Dim line As String = lines(i)
+      Dim last As Integer = m.mValues.LastIndex
+      If (line.BeginsWith(" ") Or line.BeginsWith(Chr(9))) And last >= 0 Then
+        m.mValues(last) = m.mValues(last) + " " + line.Trim
+      Else
+        Dim colon As Integer = line.IndexOf(":")
+        If colon < 1 Then Return Nil
+        m.mNames.Add(LongName(line.Left(colon).Trim))
+        m.mValues.Add(line.Middle(colon + 1).Trim)
+      End If
+    Next
+    Return m
+  End Function
+
+  Private Shared Function LongName(name As String) As String
+    Select Case name.Lowercase
+    Case "v", "via"
+      Return "Via"
+    Case "f", "from"
+      Return "From"
+    Case "t", "to"
+      Return "To"
+    Case "i", "call-id"
+      Return "Call-ID"
+    Case "m", "contact"
+      Return "Contact"
+    Case "l", "content-length"
+      Return "Content-Length"
+    Case "c", "content-type"
+      Return "Content-Type"
+    Case "cseq"
+      Return "CSeq"
+    Case "record-route"
+      Return "Record-Route"
+    Case Else
+      Return name
+    End Select
+  End Function
+
+  Private Shared Function HasControl(s As String) As Boolean
+    Return s.IndexOf(Chr(13)) >= 0 Or s.IndexOf(Chr(10)) >= 0 Or s.IndexOf(Chr(0)) >= 0
+  End Function
+End Class

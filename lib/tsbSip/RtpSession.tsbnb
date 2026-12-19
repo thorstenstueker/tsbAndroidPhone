@@ -1,0 +1,243 @@
+Class RtpSession
+  ' The encrypted sound of one call: packets of 20 ms, G.711, always SRTP. Audio goes in
+  ' with SendAudio and comes out, in order, in AudioReceived (8000 Hz mono).
+
+  Event AudioReceived(buf As AudioBuffer)
+
+  Const kFrames As Integer = 160
+  ' A missing packet is given up when so many later ones have arrived.
+  Const kReorder As Integer = 3
+
+  Property PayloadType As Integer = 8
+  Property DtmfType As Integer = -1
+  ' Silence is sent instead of the audio.
+  Property Mute As Boolean
+  Property PacketsSent As Integer
+  Property PacketsReceived As Integer
+  Property PacketsLost As Integer
+  ' Forged, damaged and repeated packets.
+  Property PacketsRefused As Integer
+  Property LastPacketAt As Double
+
+  Private Property mSocket As RtpSocket
+  Private Property mSender As SrtpStream
+  Private Property mReceiver As SrtpStream
+  Private Property mAddress As String
+  Private Property mPort As Integer
+  Private Property mSequence As Integer
+  Private Property mTimestamp As Integer
+  Private Property mSsrc As Integer
+  Private Property mInput As AudioBuffer
+  Private Property mExpected As Integer = -1
+  Private Property mWaitingSeq() As Integer
+  Private Property mWaitingData() As String
+  Private Property mLastAudio As AudioBuffer
+  ' key tones: events still to send, and the one that is going on
+  Private Property mTones As String
+  Private Property mToneStep As Integer
+  Private Property mToneStart As Integer
+
+  Sub Constructor(localKey As String)
+    mSender = New SrtpStream(localKey)
+    Dim r As New MemoryBlock(8)
+    r.StringValue(0, 8) = Crypto.GenerateRandomBytes(8)
+    mSequence = r.UInt16Value(0) Mod 32768
+    mTimestamp = r.UInt16Value(2)
+    mSsrc = r.UInt32Value(4)
+    mInput = New AudioBuffer(8000, 1, 0)
+  End Sub
+
+  Sub Destructor()
+    Close
+  End Sub
+
+  Function Open() As Integer
+    ' Opens a UDP port and returns it (0 on failure).
+    For attempt As Integer = 1 To 20
+      Dim r As New MemoryBlock(2)
+      r.StringValue(0, 2) = Crypto.GenerateRandomBytes(2)
+      Dim s As New RtpSocket
+      s.Target = New WeakRef(Self)
+      s.Port = 20000 + (r.UInt16Value(0) Mod 10000) * 2
+      s.Connect
+      If s.IsConnected Then
+        mSocket = s
+        Return s.Port
+      End If
+    Next
+    Return 0
+  End Function
+
+  Sub SetRemote(media As SdpMedia)
+    ' Where to send and the key of the other side (again after a change of the call).
+    mAddress = media.Address
+    mPort = media.Port
+    DtmfType = media.DtmfType
+    If media.Codecs.Count > 0 Then PayloadType = media.Codecs(0)
+    If media.Key <> mRemoteKey Then
+      mRemoteKey = media.Key
+      mReceiver = New SrtpStream(media.Key)
+      mExpected = -1
+      mWaitingSeq.RemoveAll
+      mWaitingData.RemoveAll
+    End If
+  End Sub
+  Private Property mRemoteKey As String
+
+  Sub Close()
+    If mSocket <> Nil Then mSocket.Close
+    mSocket = Nil
+  End Sub
+
+  ' ── sending ──
+
+  Sub SendAudio(buf As AudioBuffer)
+    ' Any length; complete packets are sent at once.
+    If buf.SampleRate = 8000 And buf.Channels = 1 Then
+      mInput.Append(buf)
+    Else
+      mInput.Append(buf.ConvertTo(8000, 1))
+    End If
+    Dim pos As Integer
+    While mInput.FrameCount - pos >= kFrames
+      SendFrame(mInput.Slice(pos, kFrames))
+      pos = pos + kFrames
+    Wend
+    If pos > 0 Then mInput = mInput.Slice(pos)
+  End Sub
+
+  Function SendTones(tones As String) As Boolean
+    ' Key tones 0-9 * # A-D as events (RFC 4733), sent in the rhythm of the audio.
+    If DtmfType < 0 Then Return False
+    For i As Integer = 0 To tones.Length - 1
+      If "0123456789*#ABCD".IndexOf(tones.Middle(i, 1)) < 0 Then Return False
+    Next
+    mTones = mTones + tones
+    Return True
+  End Function
+
+  Private Sub SendFrame(audio As AudioBuffer)
+    If mSocket = Nil Or mPort = 0 Then Return
+    If mTones <> "" Then
+      ' 6 packets (120 ms) of the tone, the last one three times; then a pause of 80 ms
+      mToneStep = mToneStep + 1
+      If mToneStep = 1 Then mToneStart = mTimestamp
+      If mToneStep <= 6 Then
+        Dim last As Boolean = (mToneStep = 6)
+        For i As Integer = 1 To If(last, 3, 1)
+          Dim e As New MemoryBlock(4)
+          e.LittleEndian = False
+          e.UInt8Value(0) = "0123456789*#ABCD".IndexOf(mTones.Left(1))
+          e.UInt8Value(1) = If(last, 128, 0) + 10
+          e.UInt16Value(2) = mToneStep * kFrames
+          SendPacket(DtmfType, mToneStep = 1, mToneStart, e.StringValue(0, 4))
+        Next
+        mTimestamp = mTimestamp + kFrames
+        Return
+      End If
+      If mToneStep >= 10 Then
+        mTones = mTones.Middle(1)
+        mToneStep = 0
+      End If
+      SendPacket(PayloadType, False, mTimestamp, G711.Encode(New AudioBuffer(8000, 1, kFrames), PayloadType))
+    Else
+      If Mute Then audio = New AudioBuffer(8000, 1, kFrames)
+      SendPacket(PayloadType, PacketsSent = 0, mTimestamp, G711.Encode(audio, PayloadType))
+    End If
+    mTimestamp = mTimestamp + kFrames
+  End Sub
+
+  Private Sub SendPacket(type As Integer, marker As Boolean, timestamp As Integer, payload As String)
+    Dim h As New MemoryBlock(12)
+    h.LittleEndian = False
+    h.UInt8Value(0) = &h80
+    h.UInt8Value(1) = type + If(marker, 128, 0)
+    h.UInt16Value(2) = mSequence
+    h.UInt32Value(4) = timestamp And &hFFFFFFFF
+    h.UInt32Value(8) = mSsrc
+    mSequence = (mSequence + 1) Mod 65536
+    mSocket.Write(mPort, mAddress, mSender.Protect(h.StringValue(0, 12) + payload))
+    PacketsSent = PacketsSent + 1
+  End Sub
+
+  ' ── receiving ──
+
+  Sub ReadPackets()
+    ' Internal (RtpSocket).
+    While mSocket <> Nil
+      Dim d As Datagram = mSocket.Read
+      If d = Nil Then Return
+      If mReceiver = Nil Then Continue
+      Dim p As String = mReceiver.Unprotect(d.Data)
+      If p = "" Then
+        PacketsRefused = PacketsRefused + 1
+      Else
+        ' The packet is genuine, so the real address of the other side is where it came
+        ' from (the announced one may be behind a router).
+        mAddress = d.Address
+        mPort = d.Port
+        LastPacketAt = System.Microseconds
+        PacketsReceived = PacketsReceived + 1
+        Sort(p)
+      End If
+    Wend
+  End Sub
+
+  Private Sub Sort(packet As String)
+    Dim seq As Integer = SrtpStream.SequenceOf(packet)
+    If mExpected < 0 Then mExpected = seq
+    Dim ahead As Integer = Distance(seq)
+    If ahead > 500 Or ahead < -500 Then
+      ' new numbering
+      mExpected = seq
+      mWaitingSeq.RemoveAll
+      mWaitingData.RemoveAll
+    ElseIf ahead < 0 Then
+      Return   ' too late, already replaced
+    End If
+    mWaitingSeq.Add(seq)
+    mWaitingData.Add(packet)
+    Do
+      Dim i As Integer = mWaitingSeq.IndexOf(mExpected)
+      If i >= 0 Then
+        Dim p As String = mWaitingData(i)
+        mWaitingSeq.RemoveAt(i)
+        mWaitingData.RemoveAt(i)
+        Play(p)
+      ElseIf mWaitingSeq.Count >= kReorder Then
+        PacketsLost = PacketsLost + 1
+        Conceal
+      Else
+        Return
+      End If
+      mExpected = (mExpected + 1) Mod 65536
+    Loop
+  End Sub
+
+  Private Function Distance(seq As Integer) As Integer
+    Dim d As Integer = (seq - mExpected + 65536) Mod 65536
+    If d >= 32768 Then d = d - 65536
+    Return d
+  End Function
+
+  Private Sub Play(packet As String)
+    Dim type As Integer = AscB(MidB(packet, 2, 1)) Mod 128
+    If type <> G711.PCMA And type <> G711.PCMU Then Return
+    Dim n As Integer = LenB(packet)
+    If (AscB(LeftB(packet, 1)) And 32) <> 0 Then n = n - AscB(RightB(packet, 1))   ' padding
+    Dim head As Integer = SrtpStream.HeaderLength(packet)
+    If n <= head Then Return
+    Dim a As AudioBuffer = G711.Decode(MidB(packet, head + 1, n - head), type)
+    mLastAudio = a
+    RaiseEvent AudioReceived(a)
+  End Sub
+
+  Private Sub Conceal()
+    ' Repeats the last packet more quietly: less audible than a gap.
+    If mLastAudio = Nil Then Return
+    Dim a As AudioBuffer = mLastAudio.Clone
+    a.ApplyGain(0.5)
+    mLastAudio = a
+    RaiseEvent AudioReceived(a)
+  End Sub
+End Class
